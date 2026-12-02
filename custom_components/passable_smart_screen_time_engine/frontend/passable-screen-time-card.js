@@ -6,7 +6,7 @@
  * Version 2.0.0 - Passable Suite Summary Card + Inline Quick-Drawer + 4-Tab Command Center
  */
 
-const CARD_VERSION = "2.2.0";
+const CARD_VERSION = "2.3.0";
 const ENGINE_DOMAIN = "passable_smart_screen_time_engine";
 
 const LitElement = Object.getPrototypeOf(
@@ -3016,6 +3016,7 @@ class PassableScreenTimeCard extends LitElement {
               this._timerUnit = "minutes";
             }}
           >
+            <ha-ripple></ha-ripple>
             Allow Viewing
           </button>
           <button
@@ -3027,6 +3028,7 @@ class PassableScreenTimeCard extends LitElement {
               this._timerUnit = "minutes";
             }}
           >
+            <ha-ripple></ha-ripple>
             Temp Lockout
           </button>
           <button
@@ -3038,6 +3040,7 @@ class PassableScreenTimeCard extends LitElement {
               this._timerUnit = "minutes";
             }}
           >
+            <ha-ripple></ha-ripple>
             Wind-Down
           </button>
         </div>
@@ -3663,6 +3666,7 @@ class PassableScreenTimeCard extends LitElement {
                   class="seg-tab ${this._activitySubTab === "activity" ? "active sky" : ""}"
                   @click=${() => (this._activitySubTab = "activity")}
                 >
+                  <ha-ripple></ha-ripple>
                   Activity & Apps
                 </button>
                 <button
@@ -3673,6 +3677,7 @@ class PassableScreenTimeCard extends LitElement {
                       this._activitySubTab = "setup";
                     })}
                 >
+                  <ha-ripple></ha-ripple>
                   Setup & PIN
                 </button>
               </div>
@@ -5606,19 +5611,21 @@ class PassableScreenTimeCard extends LitElement {
         cursor: pointer;
       }
 
-      /* TOAST */
+      /* TOAST (M3 SNACKBAR) */
       .card-toast {
         position: fixed;
-        bottom: 18px;
-        right: 18px;
+        bottom: 16px;
+        left: 50%;
+        transform: translateX(-50%);
         z-index: 10003;
-        padding: 8px 14px;
-        border-radius: var(--m3-radius-md);
-        background: var(--m3-surface-highest);
-        border: 1px solid var(--m3-primary);
-        color: var(--m3-on-surface);
-        font-size: 12.5px;
-        font-weight: 600;
+        padding: 10px 16px;
+        border-radius: 4px;
+        background: var(--md-sys-color-inverse-surface, #303030);
+        color: var(--md-sys-color-inverse-on-surface, #f5f5f5);
+        font-size: 13px;
+        font-weight: 500;
+        max-width: calc(100vw - 32px);
+        box-sizing: border-box;
         box-shadow: var(--md-sys-elevation-level3, 0 8px 24px rgba(0, 0, 0, 0.35));
         pointer-events: none;
       }
@@ -6041,16 +6048,30 @@ class PassableScreenTimeCard extends LitElement {
         font-variant-numeric: tabular-nums;
       }
       .progress-track {
+        position: relative;
         width: 100%;
-        height: 7px;
+        height: 6px;
         border-radius: var(--m3-radius-full);
-        background: var(--m3-surface-highest);
-        overflow: hidden;
+        background: var(--md-sys-color-secondary-container, var(--m3-surface-highest));
+        overflow: visible;
+      }
+      .progress-track::after {
+        content: "";
+        position: absolute;
+        right: 2px;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        background: var(--m3-primary);
+        pointer-events: none;
       }
       .progress-fill {
         height: 100%;
         border-radius: var(--m3-radius-full);
         background: var(--m3-good);
+        box-shadow: 4px 0 0 0 var(--m3-surface-low, var(--card-background-color, #fff));
       }
       .progress-fill.warn {
         background: var(--m3-warn);
@@ -6143,31 +6164,48 @@ class PassableScreenTimeCard extends LitElement {
         color: var(--m3-on-primary);
       }
       .segmented-tabs {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 4px;
-        padding: 4px;
-        border-radius: var(--m3-radius-md);
-        background: var(--m3-surface);
+        display: flex;
+        gap: 2px;
+        padding: 0;
+        border-radius: 0;
+        background: transparent;
+        width: 100%;
       }
       .segmented-tabs.two-up {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        display: flex;
       }
       .seg-tab {
-        padding: 7px 8px;
-        min-height: 34px;
-        border-radius: var(--m3-radius-sm);
+        position: relative;
+        overflow: hidden;
+        flex: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 8px 8px;
+        min-height: 40px;
+        border-radius: 8px;
         border: none;
-        background: transparent;
+        background: var(--m3-surface-high);
         color: var(--m3-on-surface-variant);
         font-family: inherit;
         font-size: 12px;
         font-weight: 700;
         cursor: pointer;
-        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast);
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast), color var(--m3-effects-fast);
+      }
+      .seg-tab:first-child {
+        border-top-left-radius: var(--m3-radius-full);
+        border-bottom-left-radius: var(--m3-radius-full);
+      }
+      .seg-tab:last-child {
+        border-top-right-radius: var(--m3-radius-full);
+        border-bottom-right-radius: var(--m3-radius-full);
       }
       .seg-tab:active {
         transform: scale(0.96);
+      }
+      .seg-tab.active {
+        border-radius: var(--m3-radius-full);
       }
       .seg-tab.active.sky {
         background: var(--m3-info);
@@ -6187,8 +6225,10 @@ class PassableScreenTimeCard extends LitElement {
         gap: 6px;
       }
       .preset-chip {
-        padding: 6px 11px;
-        min-height: 32px;
+        position: relative;
+        overflow: hidden;
+        padding: 6px 12px;
+        min-height: 36px;
         border-radius: var(--m3-radius-full);
         border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
         background: var(--m3-surface-high);
@@ -6227,26 +6267,74 @@ class PassableScreenTimeCard extends LitElement {
       .template-select,
       .rule-name-input {
         width: 100%;
+        min-height: 40px;
         box-sizing: border-box;
-        padding: 8px 10px;
-        border-radius: var(--m3-radius-sm);
-        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 70%, transparent);
-        background: var(--m3-surface-highest);
+        padding: 8px 12px;
+        border-radius: 4px;
+        border: 1px solid var(--md-sys-color-outline, var(--m3-outline-variant, #79747e));
+        background: transparent;
         color: var(--m3-on-surface);
         font-family: inherit;
         font-size: 13px;
+        transition: border-color var(--m3-effects-fast), border-width var(--m3-effects-fast);
+      }
+      .field-input:focus,
+      .template-select:focus,
+      .rule-name-input:focus,
+      .field-input:focus-visible,
+      .template-select:focus-visible,
+      .rule-name-input:focus-visible {
+        outline: none;
+        border-color: var(--m3-primary);
+        border-width: 2px;
+        padding: 7px 11px;
       }
       .template-select {
         width: auto;
+        min-height: 36px;
         font-size: 12px;
-        padding: 5px 8px;
+        padding: 6px 10px;
+      }
+      .template-select:focus,
+      .template-select:focus-visible {
+        padding: 5px 9px;
       }
       .inline-check-row {
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 4px;
+        min-height: 40px;
         font-size: 12.5px;
         cursor: pointer;
+      }
+      .inline-check-row input[type="checkbox"] {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 18px;
+        height: 18px;
+        margin: 11px;
+        border-radius: 2px;
+        border: 2px solid var(--md-sys-color-on-surface-variant, var(--m3-on-surface-variant, #49454f));
+        background: transparent;
+        position: relative;
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: background var(--m3-effects-fast), border-color var(--m3-effects-fast);
+      }
+      .inline-check-row input[type="checkbox"]:checked {
+        background: var(--m3-primary);
+        border-color: var(--m3-primary);
+      }
+      .inline-check-row input[type="checkbox"]:checked::after {
+        content: "";
+        position: absolute;
+        left: 4px;
+        top: 1px;
+        width: 5px;
+        height: 9px;
+        border: solid var(--m3-on-primary, #ffffff);
+        border-width: 0 2px 2px 0;
+        transform: rotate(45deg);
       }
       .until-row {
         display: flex;
@@ -6315,47 +6403,53 @@ class PassableScreenTimeCard extends LitElement {
         color: var(--m3-on-surface-variant);
       }
       .m3-switch {
-        width: 44px;
-        height: 26px;
+        width: 52px;
+        height: 32px;
         border-radius: var(--m3-radius-full);
-        border: none;
+        border: 2px solid var(--md-sys-color-outline, var(--m3-outline-variant, #79747e));
         background: var(--m3-surface-highest);
         position: relative;
         cursor: pointer;
         padding: 0;
+        box-sizing: border-box;
         flex-shrink: 0;
-        transition: background var(--m3-effects-fast), transform var(--m3-spatial-fast);
-      }
-      .m3-switch:active {
-        transform: scale(0.95);
+        transition: background var(--m3-effects-fast), border-color var(--m3-effects-fast);
       }
       .m3-switch.small {
-        width: 38px;
-        height: 22px;
+        width: 52px;
+        height: 32px;
       }
       .m3-switch.on {
         background: var(--m3-primary);
+        border-color: var(--m3-primary);
       }
       .m3-knob {
         position: absolute;
         top: 50%;
-        left: 3px;
-        width: 20px;
-        height: 20px;
-        border-radius: var(--m3-radius-full);
-        background: #ffffff;
-        transform: translateY(-50%);
-        transition: left var(--m3-spatial-fast);
-      }
-      .m3-switch.small .m3-knob {
+        left: 6px;
         width: 16px;
         height: 16px;
+        border-radius: var(--m3-radius-full);
+        background: var(--md-sys-color-outline, var(--m3-outline-variant, #79747e));
+        transform: translateY(-50%);
+        transition: transform var(--m3-spatial-fast), width var(--m3-spatial-fast), height var(--m3-spatial-fast), background var(--m3-effects-fast);
+      }
+      .m3-switch:active .m3-knob {
+        width: 28px;
+        height: 28px;
+        left: 0;
       }
       .m3-switch.on .m3-knob {
-        left: calc(100% - 23px);
+        width: 24px;
+        height: 24px;
+        background: var(--m3-on-primary, #ffffff);
+        transform: translate(18px, -50%);
       }
-      .m3-switch.small.on .m3-knob {
-        left: calc(100% - 19px);
+      .m3-switch.on:active .m3-knob {
+        width: 28px;
+        height: 28px;
+        left: 6px;
+        transform: translate(16px, -50%);
       }
       .schedule-rule-card {
         padding: 10px;
@@ -6798,17 +6892,22 @@ class PassableScreenTimeCardEditor extends LitElement {
       }
       .custom-select {
         width: 100%;
-        padding: 10px 12px;
-        border-radius: var(--md-sys-shape-corner-small, 8px);
-        border: 1px solid var(--md-sys-color-outline-variant, var(--divider-color, rgba(128, 128, 128, 0.25)));
-        background: var(--md-sys-color-surface-container-highest, var(--card-background-color, rgba(128, 128, 128, 0.12)));
+        min-height: 44px;
+        padding: 10px 14px;
+        border-radius: 4px;
+        border: 1px solid var(--md-sys-color-outline, var(--divider-color, #79747e));
+        background: transparent;
         color: var(--md-sys-color-on-surface, var(--primary-text-color));
         font-family: inherit;
         font-size: 0.95rem;
+        box-sizing: border-box;
       }
+      .custom-select:focus,
       .custom-select:focus-visible {
-        outline: var(--wa-focus-ring, 3px solid var(--md-sys-color-secondary, var(--primary-color)));
-        outline-offset: 2px;
+        outline: none;
+        border-color: var(--md-sys-color-primary, var(--primary-color));
+        border-width: 2px;
+        padding: 9px 13px;
       }
     `;
   }

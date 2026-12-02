@@ -6,7 +6,7 @@
  * Version 2.0.0 - Passable Suite Summary Card + Inline Quick-Drawer + 4-Tab Command Center
  */
 
-const CARD_VERSION = "2.1.0";
+const CARD_VERSION = "2.2.0";
 const ENGINE_DOMAIN = "passable_smart_screen_time_engine";
 
 const LitElement = Object.getPrototypeOf(
@@ -158,6 +158,7 @@ class PassableScreenTimeCard extends LitElement {
       _pinInput: { state: true },
       _pinError: { state: true },
       _pinUnlockedUntil: { state: true },
+      _confirmDialog: { state: true },
       _toastMsg: { state: true },
       _tickNow: { state: true },
     };
@@ -215,6 +216,7 @@ class PassableScreenTimeCard extends LitElement {
     this._pinError = null;
     this._pinUnlockedUntil = 0;
     this._pendingProtectedFn = null;
+    this._confirmDialog = null;
 
     this._toastMsg = null;
     this._tickNow = Date.now();
@@ -241,7 +243,9 @@ class PassableScreenTimeCard extends LitElement {
     this._onOverlayTouchMove = this._onOverlayTouchMove.bind(this);
     this._onKeyDown = (ev) => {
       if (ev.key === "Escape") {
-        if (this._pinModalOpen) {
+        if (this._confirmDialog) {
+          this._closeConfirmDialog();
+        } else if (this._pinModalOpen) {
           this._closePinModal();
         } else if (this._modalOpen) {
           this._closeModal();
@@ -304,6 +308,15 @@ class PassableScreenTimeCard extends LitElement {
     if (layout === "rings") return 3;
     if (layout === "rows") return 5;
     return 4;
+  }
+
+  getGridOptions() {
+    return {
+      columns: 12,
+      min_columns: 6,
+      rows: "auto",
+      min_rows: 2,
+    };
   }
 
   connectedCallback() {
@@ -511,6 +524,7 @@ class PassableScreenTimeCard extends LitElement {
     this._pinInput = "";
     this._pinError = null;
     this._pinModalOpen = true;
+    this._lockBackgroundScroll();
     this.requestUpdate();
   }
 
@@ -519,7 +533,20 @@ class PassableScreenTimeCard extends LitElement {
     this._pinInput = "";
     this._pinError = null;
     this._pendingProtectedFn = null;
-    if (!this._modalOpen) {
+    if (!this._modalOpen && !this._confirmDialog) {
+      this._unlockBackgroundScroll();
+    }
+  }
+
+  _openConfirmDialog({ title, message, confirmLabel = "Delete", danger = true, onConfirm }) {
+    this._fireHaptic("light");
+    this._confirmDialog = { title, message, confirmLabel, danger, onConfirm };
+    this._lockBackgroundScroll();
+  }
+
+  _closeConfirmDialog() {
+    this._confirmDialog = null;
+    if (!this._modalOpen && !this._pinModalOpen) {
       this._unlockBackgroundScroll();
     }
   }
@@ -973,18 +1000,18 @@ class PassableScreenTimeCard extends LitElement {
   _closeModal() {
     if (!this._modalOpen) return;
     this._fireHaptic("light");
-    const overlay = this.shadowRoot?.querySelector(".popup-overlay:not(.pin-overlay)");
+    const overlay = this.shadowRoot?.querySelector(".popup-overlay:not(.pin-overlay):not(.confirm-overlay)");
     const content = overlay?.querySelector(".popup-content");
     if (overlay && content) {
       overlay.classList.add("closing");
       content.classList.add("closing");
       this._closeModalTimer = setTimeout(() => {
         this._modalOpen = false;
-        if (!this._pinModalOpen) this._unlockBackgroundScroll();
-      }, 170);
+        if (!this._pinModalOpen && !this._confirmDialog) this._unlockBackgroundScroll();
+      }, 150);
     } else {
       this._modalOpen = false;
-      if (!this._pinModalOpen) this._unlockBackgroundScroll();
+      if (!this._pinModalOpen && !this._confirmDialog) this._unlockBackgroundScroll();
     }
   }
 
@@ -1191,21 +1218,26 @@ class PassableScreenTimeCard extends LitElement {
 
   async _deleteDevice(deviceId) {
     const dev = this._wsData?.devices?.[deviceId];
-    if (!confirm(`Remove "${dev?.name || deviceId}" from Screen Time Engine?`)) {
-      return;
-    }
-    return this._runProtectedAction("settings", async () => {
-      try {
-        await this.hass.callWS({
-          type: `${ENGINE_DOMAIN}/delete_device`,
-          device_id: deviceId,
+    this._openConfirmDialog({
+      title: "Remove device?",
+      message: `Remove "${dev?.name || deviceId}" from Screen Time Engine?`,
+      confirmLabel: "Remove",
+      danger: true,
+      onConfirm: () => {
+        this._runProtectedAction("settings", async () => {
+          try {
+            await this.hass.callWS({
+              type: `${ENGINE_DOMAIN}/delete_device`,
+              device_id: deviceId,
+            });
+            if (this._drawerMode === deviceId) this._drawerMode = null;
+            if (this._selectedDeviceId === deviceId) this._selectedDeviceId = null;
+            this._showToast("Device removed");
+          } catch (err) {
+            this._showToast(err?.message || "Delete failed");
+          }
         });
-        if (this._drawerMode === deviceId) this._drawerMode = null;
-        if (this._selectedDeviceId === deviceId) this._selectedDeviceId = null;
-        this._showToast("Device removed");
-      } catch (err) {
-        this._showToast(err?.message || "Delete failed");
-      }
+      },
     });
   }
 
@@ -4120,6 +4152,15 @@ class PassableScreenTimeCard extends LitElement {
 
           <div class="popup-header">
             <div class="popup-header-left">
+              <button
+                type="button"
+                class="close-button"
+                @click=${() => this._closeModal()}
+                aria-label="Close"
+                title="Close"
+              >
+                <ha-icon icon="mdi:close"></ha-icon>
+              </button>
               <div class="device-icon-wrap ${anyLocked ? "locked" : "watching"}">
                 <ha-icon icon="mdi:television-shimmer" style="--mdc-icon-size:20px;"></ha-icon>
               </div>
@@ -4144,14 +4185,6 @@ class PassableScreenTimeCard extends LitElement {
                     </button>
                   `
                 : ""}
-              <button
-                type="button"
-                class="close-button"
-                @click=${() => this._closeModal()}
-                aria-label="Close"
-              >
-                <ha-icon icon="mdi:close"></ha-icon>
-              </button>
             </div>
           </div>
 
@@ -4195,6 +4228,15 @@ class PassableScreenTimeCard extends LitElement {
         <div class="popup-content pin-dialog" @click=${(ev) => ev.stopPropagation()}>
           <div class="popup-header">
             <div class="popup-header-left">
+              <button
+                type="button"
+                class="close-button"
+                @click=${() => this._closePinModal()}
+                aria-label="Close"
+                title="Close"
+              >
+                <ha-icon icon="mdi:close"></ha-icon>
+              </button>
               <div class="device-icon-wrap locked">
                 <ha-icon icon="mdi:shield-key-outline" style="--mdc-icon-size:20px;"></ha-icon>
               </div>
@@ -4203,13 +4245,6 @@ class PassableScreenTimeCard extends LitElement {
                 <div class="popup-header-sub">Enter PIN to authorize action</div>
               </div>
             </div>
-            <button
-              type="button"
-              class="close-button"
-              @click=${() => this._closePinModal()}
-            >
-              <ha-icon icon="mdi:close"></ha-icon>
-            </button>
           </div>
 
           <div class="pin-dots-row">
@@ -4245,6 +4280,46 @@ class PassableScreenTimeCard extends LitElement {
             <button type="button" class="pin-key submit" @click=${() => this._submitPin()}>
               OK
             </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  _renderConfirmDialog() {
+    const d = this._confirmDialog;
+    if (!d) return "";
+    return html`
+      <div class="popup-overlay confirm-overlay" @click=${() => this._closeConfirmDialog()}>
+        <div
+          class="m3-confirm-dialog"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="m3-confirm-title"
+          aria-describedby="m3-confirm-body"
+          @click=${(ev) => ev.stopPropagation()}
+        >
+          <h3 id="m3-confirm-title" class="m3-confirm-title">${d.title}</h3>
+          <p id="m3-confirm-body" class="m3-confirm-body">${d.message}</p>
+          <div class="m3-confirm-actions">
+            <button
+              type="button"
+              class="m3-btn-text"
+              @click=${() => {
+                this._fireHaptic("light");
+                this._closeConfirmDialog();
+              }}
+            >Cancel</button>
+            <button
+              type="button"
+              class="m3-btn-filled ${d.danger !== false ? "danger" : ""}"
+              @click=${() => {
+                this._fireHaptic("medium");
+                const fn = d.onConfirm;
+                this._closeConfirmDialog();
+                if (fn) fn();
+              }}
+            >${d.confirmLabel || "Confirm"}</button>
           </div>
         </div>
       </div>
@@ -4364,6 +4439,7 @@ class PassableScreenTimeCard extends LitElement {
         ${this._toastMsg ? html`<div class="card-toast">${this._toastMsg}</div>` : ""}
         ${this._renderModal(devices, restrictions, metrics)}
         ${this._renderPinModal()}
+        ${this._renderConfirmDialog()}
       </ha-card>
     `;
   }
@@ -4376,14 +4452,73 @@ class PassableScreenTimeCard extends LitElement {
     return css`
       :host {
         display: block;
+        font-family: var(--ha-font-family-body, var(--font-family, inherit));
+
+        /* Material 3 Expressive Surface Hierarchy (Nerwyn Material You v5 + HA fallbacks) */
+        --m3-surface-low: var(--md-sys-color-surface-container-low, var(--card-background-color, #fff));
+        --m3-surface: var(--md-sys-color-surface-container, rgba(128, 128, 128, 0.08));
+        --m3-surface-high: var(--md-sys-color-surface-container-high, rgba(128, 128, 128, 0.12));
+        --m3-surface-highest: var(--md-sys-color-surface-container-highest, rgba(128, 128, 128, 0.16));
+        --m3-on-surface: var(--md-sys-color-on-surface, var(--primary-text-color));
+        --m3-on-surface-variant: var(--md-sys-color-on-surface-variant, var(--secondary-text-color));
+        --m3-outline-variant: var(--md-sys-color-outline-variant, var(--divider-color, rgba(128, 128, 128, 0.22)));
+
+        /* Material 3 Accent Roles */
+        --m3-primary: var(--md-sys-color-primary, var(--primary-color, #03a9f4));
+        --m3-on-primary: var(--md-sys-color-on-primary, var(--text-primary-color, #fff));
+        --m3-primary-container: var(--md-sys-color-primary-container, color-mix(in srgb, var(--m3-primary) 18%, transparent));
+        --m3-on-primary-container: var(--md-sys-color-on-primary-container, var(--m3-primary));
+        --m3-secondary-container: var(--md-sys-color-secondary-container, color-mix(in srgb, var(--m3-primary) 14%, var(--m3-surface-high)));
+        --m3-on-secondary-container: var(--md-sys-color-on-secondary-container, var(--m3-on-surface));
+        --m3-tertiary: var(--md-sys-color-tertiary, #7c3aed);
+        --m3-tertiary-container: var(--md-sys-color-tertiary-container, color-mix(in srgb, var(--m3-tertiary) 18%, transparent));
+        --m3-on-tertiary-container: var(--md-sys-color-on-tertiary-container, var(--m3-tertiary));
+        --m3-error: var(--md-sys-color-error, var(--error-color, #dc2626));
+        --m3-error-container: var(--md-sys-color-error-container, color-mix(in srgb, var(--m3-error) 18%, transparent));
+        --m3-on-error-container: var(--md-sys-color-on-error-container, var(--m3-error));
+
+        /* Harmonized Semantic Colors */
+        --m3-good: var(--success-color, #16a34a);
+        --m3-warn: var(--warning-color, #d97706);
+        --m3-danger: var(--error-color, #dc2626);
+        --m3-info: var(--info-color, #0284c7);
+
+        /* Material 3 Expressive Shape Scale */
+        --m3-radius-card: var(--ha-card-border-radius, var(--md-sys-shape-corner-extra-large, 28px));
+        --m3-radius-inner: clamp(16px, calc(var(--ha-card-border-radius, 28px) - 8px), 20px);
+        --m3-radius-lg: var(--md-sys-shape-corner-large, 16px);
+        --m3-radius-md: var(--md-sys-shape-corner-medium, 12px);
+        --m3-radius-sm: var(--md-sys-shape-corner-small, 8px);
+        --m3-radius-full: var(--md-sys-shape-corner-full, 9999px);
+
+        /* Material 3 Expressive Spring Motion */
+        --m3-spatial-fast: var(--md-sys-motion-expressive-spatial-fast, 350ms cubic-bezier(0.42, 1.67, 0.21, 0.90));
+        --m3-spatial-default: var(--md-sys-motion-expressive-spatial-default, 500ms cubic-bezier(0.38, 1.21, 0.22, 1.00));
+        --m3-effects-fast: var(--md-sys-motion-expressive-effects-fast, 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00));
+        --m3-effects-default: var(--md-sys-motion-expressive-effects-default, 200ms cubic-bezier(0.34, 0.80, 0.34, 1.00));
+
+        /* State Layers & Focus */
+        --m3-state-hover: color-mix(in srgb, var(--m3-on-surface) 8%, transparent);
+        --m3-state-press: color-mix(in srgb, var(--m3-on-surface) 12%, transparent);
+        --m3-focus-ring: var(--wa-focus-ring, 3px solid var(--md-sys-color-secondary, var(--m3-primary)));
+      }
+
+      button:focus-visible,
+      .screen-zone-card:focus-visible,
+      .active-idle-row:focus-visible,
+      .manage-device-header:focus-visible,
+      input:focus-visible,
+      select:focus-visible {
+        outline: var(--m3-focus-ring);
+        outline-offset: 2px;
       }
 
       ha-card {
-        border-radius: var(--ha-card-border-radius, 12px);
-        background: var(--ha-card-background, var(--card-background-color, #fff));
-        box-shadow: var(--ha-card-box-shadow, 0 2px 4px rgba(0, 0, 0, 0.1));
+        border-radius: var(--m3-radius-card);
+        background: var(--ha-card-background, var(--m3-surface-low));
+        box-shadow: var(--ha-card-box-shadow, var(--md-sys-elevation-level1, 0 2px 4px rgba(0, 0, 0, 0.1)));
         overflow: hidden;
-        color: var(--primary-text-color);
+        color: var(--m3-on-surface);
         position: relative;
       }
 
@@ -4391,7 +4526,7 @@ class PassableScreenTimeCard extends LitElement {
         padding: 16px 16px 14px;
         display: flex;
         flex-direction: column;
-        border-bottom: 1px solid var(--divider-color, #e0e0e0);
+        border-bottom: 1px solid var(--m3-outline-variant);
         margin-bottom: 12px;
         gap: 4px;
       }
@@ -4401,16 +4536,21 @@ class PassableScreenTimeCard extends LitElement {
         align-items: center;
       }
       .title {
-        font-size: 24px;
-        font-weight: 500;
+        font-family: var(--ha-font-family-heading, var(--font-family, inherit));
+        font-size: var(--md-sys-typescale-emphasized-headline-small-size, 22px);
+        font-weight: var(--md-sys-typescale-emphasized-headline-small-weight, 600);
+        line-height: var(--md-sys-typescale-headline-small-line-height, 28px);
+        letter-spacing: var(--md-sys-typescale-headline-small-tracking, -0.01em);
         margin: 0;
-        letter-spacing: -0.01em;
         display: flex;
         align-items: center;
+        color: var(--m3-on-surface);
       }
       .subtitle {
-        color: var(--secondary-text-color, #757575);
-        font-size: 14px;
+        color: var(--m3-on-surface-variant);
+        font-size: var(--md-sys-typescale-body-medium-size, 14px);
+        line-height: var(--md-sys-typescale-body-medium-line-height, 20px);
+        font-weight: var(--md-sys-typescale-body-medium-weight, 400);
         margin: 2px 0 0 0;
       }
 
@@ -4436,27 +4576,27 @@ class PassableScreenTimeCard extends LitElement {
         justify-content: space-between;
         gap: 6px 10px;
         padding: 7px 12px;
-        border-radius: max(12px, calc(var(--ha-card-border-radius, 20px) - 8px));
-        min-height: 36px;
-        background: var(--secondary-background-color, rgba(128, 128, 128, 0.1));
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.16));
+        border-radius: var(--m3-radius-inner);
+        min-height: 40px;
+        background: var(--m3-surface);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
         box-sizing: border-box;
       }
       .screen-time-summary-strip.locked {
-        background: rgba(245, 158, 11, 0.08);
-        border-color: rgba(245, 158, 11, 0.3);
+        background: color-mix(in srgb, var(--m3-warn) 12%, var(--m3-surface));
+        border-color: color-mix(in srgb, var(--m3-warn) 34%, transparent);
       }
       .screen-time-summary-strip.danger {
-        background: rgba(239, 68, 68, 0.08);
-        border-color: rgba(239, 68, 68, 0.32);
+        background: color-mix(in srgb, var(--m3-danger) 12%, var(--m3-surface));
+        border-color: color-mix(in srgb, var(--m3-danger) 36%, transparent);
       }
       .screen-time-summary-strip.watching {
-        background: rgba(34, 197, 94, 0.08);
-        border-color: rgba(34, 197, 94, 0.28);
+        background: color-mix(in srgb, var(--m3-good) 12%, var(--m3-surface));
+        border-color: color-mix(in srgb, var(--m3-good) 32%, transparent);
       }
       .screen-time-summary-strip.timer {
-        background: rgba(14, 165, 233, 0.08);
-        border-color: rgba(14, 165, 233, 0.28);
+        background: color-mix(in srgb, var(--m3-info) 12%, var(--m3-surface));
+        border-color: color-mix(in srgb, var(--m3-info) 32%, transparent);
       }
       .summary-strip-left,
       .summary-strip-right {
@@ -4468,99 +4608,127 @@ class PassableScreenTimeCard extends LitElement {
       .summary-status-dot {
         width: 8px;
         height: 8px;
-        border-radius: 50%;
+        border-radius: var(--m3-radius-full);
         flex-shrink: 0;
-        background: var(--disabled-text-color, #94a3b8);
+        background: var(--m3-on-surface-variant);
+        opacity: 0.5;
       }
       .summary-status-dot.locked {
-        background: #f59e0b;
-        box-shadow: 0 0 6px rgba(245, 158, 11, 0.65);
+        background: var(--m3-warn);
+        opacity: 1;
+        box-shadow: 0 0 6px color-mix(in srgb, var(--m3-warn) 55%, transparent);
       }
       .summary-status-dot.danger {
-        background: #ef4444;
-        box-shadow: 0 0 6px rgba(239, 68, 68, 0.65);
+        background: var(--m3-danger);
+        opacity: 1;
+        box-shadow: 0 0 6px color-mix(in srgb, var(--m3-danger) 55%, transparent);
       }
       .summary-status-dot.watching {
-        background: #22c55e;
-        box-shadow: 0 0 6px rgba(34, 197, 94, 0.65);
+        background: var(--m3-good);
+        opacity: 1;
+        box-shadow: 0 0 6px color-mix(in srgb, var(--m3-good) 55%, transparent);
       }
       .summary-status-dot.timer {
-        background: #0ea5e9;
-        box-shadow: 0 0 6px rgba(14, 165, 233, 0.65);
+        background: var(--m3-info);
+        opacity: 1;
+        box-shadow: 0 0 6px color-mix(in srgb, var(--m3-info) 55%, transparent);
       }
       .summary-sep {
         opacity: 0.4;
         font-size: 12px;
       }
       .strip-active-pill {
-        padding: 2px 9px;
-        border-radius: 999px;
+        padding: 4px 10px;
+        min-height: 28px;
+        border-radius: var(--m3-radius-full);
         font-family: inherit;
         font-size: 12px;
         font-weight: 700;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.22));
-        background: var(--card-background-color, rgba(128, 128, 128, 0.1));
-        color: var(--primary-text-color);
+        font-variant-numeric: tabular-nums;
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
+        background: var(--m3-surface-high);
+        color: var(--m3-on-surface);
         cursor: pointer;
-        transition: all 0.18s ease;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast);
+      }
+      .strip-active-pill:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.95);
       }
       .strip-active-pill.locked {
-        background: rgba(245, 158, 11, 0.15);
-        border-color: rgba(245, 158, 11, 0.4);
-        color: #d97706;
+        background: color-mix(in srgb, var(--m3-warn) 16%, transparent);
+        border-color: color-mix(in srgb, var(--m3-warn) 40%, transparent);
+        color: var(--m3-warn);
       }
       .strip-active-pill.danger {
-        background: rgba(239, 68, 68, 0.15);
-        border-color: rgba(239, 68, 68, 0.4);
-        color: #dc2626;
+        background: color-mix(in srgb, var(--m3-danger) 16%, transparent);
+        border-color: color-mix(in srgb, var(--m3-danger) 40%, transparent);
+        color: var(--m3-danger);
       }
       .strip-active-pill.drawer-open {
-        box-shadow: 0 0 0 1px var(--primary-color, #0284c7);
+        box-shadow: 0 0 0 1px var(--m3-primary);
       }
       .strip-metric-text {
         font-size: 12.5px;
         font-weight: 600;
-        color: var(--secondary-text-color);
+        font-variant-numeric: tabular-nums;
+        color: var(--m3-on-surface-variant);
       }
       .strip-metric-text.success {
-        color: #16a34a;
+        color: var(--m3-good);
       }
       .master-pill-btn {
         display: inline-flex;
         align-items: center;
         gap: 4px;
-        padding: 3px 9px;
-        border-radius: 999px;
+        padding: 5px 12px;
+        min-height: 32px;
+        border-radius: var(--m3-radius-full);
         font-family: inherit;
         font-size: 12px;
         font-weight: 700;
         cursor: pointer;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.26));
-        background: var(--card-background-color, rgba(128, 128, 128, 0.1));
-        color: var(--primary-text-color);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
+        background: var(--m3-surface-high);
+        color: var(--m3-on-surface);
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast);
+      }
+      .master-pill-btn:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.95);
       }
       .master-pill-btn.locked {
-        background: rgba(245, 158, 11, 0.16);
-        border-color: rgba(245, 158, 11, 0.4);
-        color: #d97706;
+        background: color-mix(in srgb, var(--m3-warn) 16%, transparent);
+        border-color: color-mix(in srgb, var(--m3-warn) 40%, transparent);
+        color: var(--m3-warn);
       }
       .icon-circle-btn {
-        width: 28px;
-        height: 28px;
-        border-radius: 50%;
+        width: 36px;
+        height: 36px;
+        border-radius: var(--m3-radius-full);
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        background: var(--card-background-color, rgba(128, 128, 128, 0.1));
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.2));
-        color: var(--primary-text-color);
+        background: var(--m3-surface-high);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 60%, transparent);
+        color: var(--m3-on-surface);
         cursor: pointer;
         padding: 0;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast), border-color var(--m3-effects-fast);
+      }
+      .icon-circle-btn:hover {
+        background: var(--m3-state-hover);
+        border-color: var(--m3-primary);
+      }
+      .icon-circle-btn:active {
+        background: var(--m3-state-press);
+        border-radius: var(--m3-radius-md);
+        transform: scale(0.92);
       }
       .icon-circle-btn.pin-unlocked {
-        color: #16a34a;
-        border-color: rgba(34, 197, 94, 0.4);
-        background: rgba(34, 197, 94, 0.12);
+        color: var(--m3-good);
+        border-color: color-mix(in srgb, var(--m3-good) 40%, transparent);
+        background: color-mix(in srgb, var(--m3-good) 14%, transparent);
       }
 
       /* INLINE CHIPS */
@@ -4568,42 +4736,48 @@ class PassableScreenTimeCard extends LitElement {
         display: inline-flex;
         align-items: center;
         gap: 4px;
-        padding: 2px 8px;
-        border-radius: 999px;
+        padding: 4px 10px;
+        min-height: 26px;
+        border-radius: var(--m3-radius-full);
         font-family: inherit;
         font-size: 11.5px;
         font-weight: 700;
         line-height: 1.25;
         white-space: nowrap;
         border: 1px solid transparent;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast);
       }
       .zone-inline-chip.info {
-        background: rgba(14, 165, 233, 0.16);
-        color: #0284c7;
-        border-color: rgba(14, 165, 233, 0.3);
+        background: color-mix(in srgb, var(--m3-info) 16%, transparent);
+        color: var(--m3-info);
+        border-color: color-mix(in srgb, var(--m3-info) 32%, transparent);
       }
       .zone-inline-chip.warning {
-        background: rgba(245, 158, 11, 0.16);
-        color: #d97706;
-        border-color: rgba(245, 158, 11, 0.35);
+        background: color-mix(in srgb, var(--m3-warn) 16%, transparent);
+        color: var(--m3-warn);
+        border-color: color-mix(in srgb, var(--m3-warn) 35%, transparent);
       }
       .zone-inline-chip.danger {
-        background: rgba(239, 68, 68, 0.16);
-        color: #dc2626;
-        border-color: rgba(239, 68, 68, 0.35);
+        background: color-mix(in srgb, var(--m3-danger) 16%, transparent);
+        color: var(--m3-danger);
+        border-color: color-mix(in srgb, var(--m3-danger) 35%, transparent);
       }
       .zone-inline-chip.success {
-        background: rgba(34, 197, 94, 0.16);
-        color: #16a34a;
-        border-color: rgba(34, 197, 94, 0.35);
+        background: color-mix(in srgb, var(--m3-good) 16%, transparent);
+        color: var(--m3-good);
+        border-color: color-mix(in srgb, var(--m3-good) 35%, transparent);
       }
       .zone-inline-chip.neutral {
-        background: rgba(128, 128, 128, 0.14);
-        color: var(--secondary-text-color);
-        border-color: rgba(128, 128, 128, 0.24);
+        background: var(--m3-surface-high);
+        color: var(--m3-on-surface-variant);
+        border-color: color-mix(in srgb, var(--m3-outline-variant) 60%, transparent);
       }
       .zone-inline-chip.clickable {
         cursor: pointer;
+      }
+      .zone-inline-chip.clickable:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.95);
       }
 
       /* COMPACT DEVICE TILES / ROWS / RINGS */
@@ -4620,38 +4794,44 @@ class PassableScreenTimeCard extends LitElement {
       .screen-zone-card {
         position: relative;
         overflow: hidden;
-        border-radius: max(12px, calc(var(--ha-card-border-radius, 20px) - 8px));
-        background: var(--secondary-background-color, rgba(128, 128, 128, 0.1));
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.14));
+        border-radius: var(--m3-radius-inner);
+        background: var(--m3-surface);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
         cursor: pointer;
-        transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+        transition: background var(--m3-effects-default), border-color var(--m3-effects-fast), box-shadow var(--m3-effects-default), transform var(--m3-spatial-fast);
+      }
+      .screen-zone-card:hover {
+        background: color-mix(in srgb, var(--m3-surface) 92%, var(--m3-on-surface));
+      }
+      .screen-zone-card:active {
+        transform: scale(0.985);
       }
       .screen-zone-card.locked {
-        background: rgba(245, 158, 11, 0.08);
-        border-color: rgba(245, 158, 11, 0.34);
+        background: color-mix(in srgb, var(--m3-warn) 12%, var(--m3-surface));
+        border-color: color-mix(in srgb, var(--m3-warn) 36%, transparent);
       }
       .screen-zone-card.danger {
-        background: rgba(239, 68, 68, 0.09);
-        border-color: rgba(239, 68, 68, 0.36);
+        background: color-mix(in srgb, var(--m3-danger) 12%, var(--m3-surface));
+        border-color: color-mix(in srgb, var(--m3-danger) 38%, transparent);
       }
       .screen-zone-card.watching {
-        background: rgba(34, 197, 94, 0.09);
-        border-color: rgba(34, 197, 94, 0.36);
+        background: color-mix(in srgb, var(--m3-good) 12%, var(--m3-surface));
+        border-color: color-mix(in srgb, var(--m3-good) 36%, transparent);
       }
       .screen-zone-card.timer {
-        background: rgba(14, 165, 233, 0.09);
-        border-color: rgba(14, 165, 233, 0.36);
+        background: color-mix(in srgb, var(--m3-info) 12%, var(--m3-surface));
+        border-color: color-mix(in srgb, var(--m3-info) 36%, transparent);
       }
       .screen-zone-card.winddown {
-        background: rgba(139, 92, 246, 0.09);
-        border-color: rgba(139, 92, 246, 0.36);
+        background: color-mix(in srgb, var(--m3-tertiary) 12%, var(--m3-surface));
+        border-color: color-mix(in srgb, var(--m3-tertiary) 36%, transparent);
       }
       .screen-zone-card.selected {
-        border-color: var(--primary-color, #0284c7);
-        box-shadow: 0 0 0 1px var(--primary-color, #0284c7);
+        border-color: var(--m3-primary);
+        box-shadow: 0 0 0 1px var(--m3-primary);
       }
       .screen-zone-card.tile {
-        padding: 8px 10px 10px;
+        padding: 9px 10px 11px;
       }
       .screen-zone-card.tile.span-2 {
         grid-column: span 2;
@@ -4677,44 +4857,44 @@ class PassableScreenTimeCard extends LitElement {
       .device-icon-wrap {
         width: 38px;
         height: 38px;
-        border-radius: 11px;
+        border-radius: var(--m3-radius-md);
         display: flex;
         align-items: center;
         justify-content: center;
         flex-shrink: 0;
-        background: rgba(128, 128, 128, 0.14);
-        color: var(--secondary-text-color);
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.16));
+        background: var(--m3-surface-high);
+        color: var(--m3-on-surface-variant);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
       }
       .device-icon-wrap.compact {
-        width: 32px;
-        height: 32px;
-        border-radius: 10px;
+        width: 34px;
+        height: 34px;
+        border-radius: var(--m3-radius-sm);
       }
       .device-icon-wrap.locked {
-        background: rgba(245, 158, 11, 0.2);
-        color: #d97706;
-        border-color: rgba(245, 158, 11, 0.45);
+        background: color-mix(in srgb, var(--m3-warn) 20%, transparent);
+        color: var(--m3-warn);
+        border-color: color-mix(in srgb, var(--m3-warn) 45%, transparent);
       }
       .device-icon-wrap.danger {
-        background: rgba(239, 68, 68, 0.2);
-        color: #dc2626;
-        border-color: rgba(239, 68, 68, 0.45);
+        background: color-mix(in srgb, var(--m3-danger) 20%, transparent);
+        color: var(--m3-danger);
+        border-color: color-mix(in srgb, var(--m3-danger) 45%, transparent);
       }
       .device-icon-wrap.watching {
-        background: rgba(34, 197, 94, 0.2);
-        color: #16a34a;
-        border-color: rgba(34, 197, 94, 0.45);
+        background: color-mix(in srgb, var(--m3-good) 20%, transparent);
+        color: var(--m3-good);
+        border-color: color-mix(in srgb, var(--m3-good) 45%, transparent);
       }
       .device-icon-wrap.timer {
-        background: rgba(14, 165, 233, 0.2);
-        color: #0284c7;
-        border-color: rgba(14, 165, 233, 0.45);
+        background: color-mix(in srgb, var(--m3-info) 20%, transparent);
+        color: var(--m3-info);
+        border-color: color-mix(in srgb, var(--m3-info) 45%, transparent);
       }
       .device-icon-wrap.winddown {
-        background: rgba(139, 92, 246, 0.2);
-        color: #7c3aed;
-        border-color: rgba(139, 92, 246, 0.45);
+        background: var(--m3-tertiary-container);
+        color: var(--m3-on-tertiary-container);
+        border-color: color-mix(in srgb, var(--m3-tertiary) 45%, transparent);
       }
       .tile-text {
         min-width: 0;
@@ -4728,6 +4908,7 @@ class PassableScreenTimeCard extends LitElement {
       .tile-name {
         font-size: 13px;
         font-weight: 700;
+        color: var(--m3-on-surface);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -4735,41 +4916,41 @@ class PassableScreenTimeCard extends LitElement {
       .status-dot {
         width: 6px;
         height: 6px;
-        border-radius: 50%;
+        border-radius: var(--m3-radius-full);
         flex-shrink: 0;
       }
       .status-dot.danger {
-        background: #ef4444;
+        background: var(--m3-danger);
       }
       .status-dot.override {
-        background: #0ea5e9;
+        background: var(--m3-info);
       }
       .tile-sub {
         display: flex;
         align-items: center;
         gap: 3px;
         font-size: 11.5px;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
         min-width: 0;
       }
       .tile-sub.locked {
-        color: #d97706;
+        color: var(--m3-warn);
         font-weight: 600;
       }
       .tile-sub.watching {
-        color: #16a34a;
+        color: var(--m3-good);
         font-weight: 600;
       }
       .tile-sub.timer {
-        color: #0284c7;
+        color: var(--m3-info);
         font-weight: 600;
       }
       .tile-sub.winddown {
-        color: #7c3aed;
+        color: var(--m3-tertiary);
         font-weight: 600;
       }
       .tile-sub.danger {
-        color: #dc2626;
+        color: var(--m3-danger);
         font-weight: 600;
       }
       .sub-truncate {
@@ -4787,35 +4968,40 @@ class PassableScreenTimeCard extends LitElement {
         font-size: 12px;
         font-weight: 800;
         font-variant-numeric: tabular-nums;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
       }
       .tile-stat.timer {
-        color: #0284c7;
+        color: var(--m3-info);
       }
       .tile-stat.watching {
-        color: #16a34a;
+        color: var(--m3-good);
       }
       .device-lock-btn {
-        width: 28px;
-        height: 28px;
-        border-radius: 50%;
+        width: 34px;
+        height: 34px;
+        border-radius: var(--m3-radius-full);
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.25));
-        background: var(--card-background-color, rgba(128, 128, 128, 0.12));
-        color: var(--secondary-text-color);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
+        background: var(--m3-surface-high);
+        color: var(--m3-on-surface-variant);
         cursor: pointer;
         padding: 0;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast);
+      }
+      .device-lock-btn:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.9);
       }
       .device-lock-btn.locked {
-        background: #f59e0b;
-        border-color: #f59e0b;
+        background: var(--m3-warn);
+        border-color: var(--m3-warn);
         color: #ffffff;
       }
       .device-lock-btn.unlocked {
-        color: #16a34a;
-        border-color: rgba(34, 197, 94, 0.4);
+        color: var(--m3-good);
+        border-color: color-mix(in srgb, var(--m3-good) 40%, transparent);
       }
       .tile-hairline {
         position: absolute;
@@ -4823,11 +5009,11 @@ class PassableScreenTimeCard extends LitElement {
         right: 0;
         bottom: 0;
         height: 2.5px;
-        background: rgba(148, 163, 184, 0.15);
+        background: var(--m3-surface-highest);
       }
       .tile-hairline-fill {
         height: 100%;
-        transition: width 0.25s ease;
+        transition: width var(--m3-effects-default);
       }
 
       /* CONSOLIDATED HERO SUMMARY LAYOUT */
@@ -4866,9 +5052,10 @@ class PassableScreenTimeCard extends LitElement {
         min-width: 0;
       }
       .hero-zone-title {
+        font-family: var(--ha-font-family-heading, var(--font-family, inherit));
         font-size: 16px;
         font-weight: 700;
-        color: var(--primary-text-color);
+        color: var(--m3-on-surface);
         margin: 0;
         line-height: 1.2;
         letter-spacing: -0.01em;
@@ -4882,7 +5069,7 @@ class PassableScreenTimeCard extends LitElement {
         gap: 6px;
         font-size: 12.5px;
         font-weight: 600;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
         min-width: 0;
         line-height: 1.25;
       }
@@ -4890,22 +5077,28 @@ class PassableScreenTimeCard extends LitElement {
         display: inline-flex;
         align-items: center;
         gap: 3px;
-        padding: 2px 8px;
-        border-radius: 999px;
-        background: var(--card-background-color, rgba(128, 128, 128, 0.12));
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.22));
-        color: var(--primary-text-color);
+        padding: 4px 10px;
+        min-height: 28px;
+        border-radius: var(--m3-radius-full);
+        background: var(--m3-surface-high);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
+        color: var(--m3-on-surface);
         font-family: inherit;
         font-size: 11.5px;
         font-weight: 700;
         cursor: pointer;
         white-space: nowrap;
         flex-shrink: 0;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast);
+      }
+      .hero-inline-expand-btn:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.95);
       }
       .hero-inline-expand-btn.open,
       .hero-inline-expand-btn:hover {
-        border-color: var(--primary-color, #0284c7);
-        background: rgba(14, 165, 233, 0.12);
+        border-color: var(--m3-primary);
+        background: var(--m3-primary-container);
       }
       .hero-zone-primary {
         display: flex;
@@ -4924,34 +5117,34 @@ class PassableScreenTimeCard extends LitElement {
         font-size: 18px;
         font-weight: 800;
         line-height: 1.05;
-        color: var(--primary-text-color);
+        color: var(--m3-on-surface);
       }
-      .hero-primary-val.locked { color: #d97706; }
-      .hero-primary-val.danger { color: #dc2626; }
-      .hero-primary-val.timer { color: #0284c7; }
-      .hero-primary-val.watching { color: #16a34a; }
+      .hero-primary-val.locked { color: var(--m3-warn); }
+      .hero-primary-val.danger { color: var(--m3-danger); }
+      .hero-primary-val.timer { color: var(--m3-info); }
+      .hero-primary-val.watching { color: var(--m3-good); }
       .hero-primary-sub {
         font-size: 11px;
         font-weight: 700;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
       }
       .strip-brand-title {
         font-size: 13px;
         font-weight: 700;
-        color: var(--primary-text-color);
+        color: var(--m3-on-surface);
         white-space: nowrap;
       }
       .active-idle-row {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 8px 12px;
-        border-radius: 10px;
-        background: var(--secondary-background-color, rgba(128, 128, 128, 0.08));
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.14));
+        padding: 9px 12px;
+        border-radius: var(--m3-radius-md);
+        background: var(--m3-surface);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
         font-size: 12.5px;
         font-weight: 600;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
         cursor: pointer;
       }
       .drawer-dev-left.clickable {
@@ -4966,7 +5159,7 @@ class PassableScreenTimeCard extends LitElement {
         gap: 6px;
       }
       .screen-zone-card.row {
-        padding: 8px 10px 10px;
+        padding: 9px 10px 11px;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -4992,13 +5185,14 @@ class PassableScreenTimeCard extends LitElement {
       .row-title {
         font-size: 13.5px;
         font-weight: 700;
+        color: var(--m3-on-surface);
       }
       .row-sub {
         display: flex;
         align-items: center;
         gap: 4px;
         font-size: 12px;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
       }
       .row-right {
         display: flex;
@@ -5023,15 +5217,19 @@ class PassableScreenTimeCard extends LitElement {
         align-items: center;
         gap: 2px;
         padding: 6px 2px;
-        border-radius: 11px;
+        border-radius: var(--m3-radius-md);
         background: transparent;
         border: 1px solid transparent;
         font-family: inherit;
         cursor: pointer;
+        transition: background var(--m3-effects-fast), border-color var(--m3-effects-fast), transform var(--m3-spatial-fast);
+      }
+      .ring-tile-btn:active {
+        transform: scale(0.95);
       }
       .ring-tile-btn.selected {
-        background: var(--secondary-background-color, rgba(128, 128, 128, 0.12));
-        border-color: var(--primary-color, #0284c7);
+        background: var(--m3-surface-high);
+        border-color: var(--m3-primary);
       }
       .ring-wrap {
         position: relative;
@@ -5051,12 +5249,12 @@ class PassableScreenTimeCard extends LitElement {
         font-size: 10.5px;
         font-weight: 800;
         font-variant-numeric: tabular-nums;
-        color: var(--primary-text-color);
+        color: var(--m3-on-surface);
       }
       .ring-name {
         font-size: 12px;
         font-weight: 700;
-        color: var(--primary-text-color);
+        color: var(--m3-on-surface);
         max-width: 100%;
         white-space: nowrap;
         overflow: hidden;
@@ -5064,7 +5262,8 @@ class PassableScreenTimeCard extends LitElement {
       }
       .ring-sub {
         font-size: 11px;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
+        font-variant-numeric: tabular-nums;
       }
 
       /* INLINE DRAWER */
@@ -5079,12 +5278,12 @@ class PassableScreenTimeCard extends LitElement {
         }
       }
       .screen-time-drawer {
-        border-top: 1px dashed var(--divider-color, rgba(128, 128, 128, 0.25));
+        border-top: 1px dashed var(--m3-outline-variant);
         padding-top: 8px;
         display: flex;
         flex-direction: column;
         gap: 8px;
-        animation: slideDown 0.18s ease-out forwards;
+        animation: slideDown var(--m3-effects-default) forwards;
       }
       .drawer-header {
         display: flex;
@@ -5102,10 +5301,11 @@ class PassableScreenTimeCard extends LitElement {
       .drawer-title {
         font-size: 13px;
         font-weight: 700;
+        color: var(--m3-on-surface);
       }
       .drawer-sub {
         font-size: 11.5px;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
       }
       .drawer-actions {
         display: flex;
@@ -5116,42 +5316,69 @@ class PassableScreenTimeCard extends LitElement {
         display: inline-flex;
         align-items: center;
         gap: 3px;
-        padding: 2px 7px;
-        border-radius: 6px;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.24));
+        padding: 4px 10px;
+        min-height: 28px;
+        border-radius: var(--m3-radius-full);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
         background: transparent;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
         font-family: inherit;
         font-size: 11.5px;
         font-weight: 600;
         cursor: pointer;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast);
+      }
+      .drawer-filter-btn:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.95);
       }
       .drawer-filter-btn.active {
-        border-color: rgba(34, 197, 94, 0.45);
-        background: rgba(34, 197, 94, 0.14);
-        color: #16a34a;
+        border-color: color-mix(in srgb, var(--m3-good) 45%, transparent);
+        background: color-mix(in srgb, var(--m3-good) 14%, transparent);
+        color: var(--m3-good);
       }
       .drawer-manage-btn {
         display: inline-flex;
         align-items: center;
         gap: 4px;
-        padding: 3px 9px;
-        border-radius: 999px;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.22));
-        background: var(--secondary-background-color, rgba(128, 128, 128, 0.1));
-        color: var(--primary-text-color);
+        padding: 5px 11px;
+        min-height: 30px;
+        border-radius: var(--m3-radius-full);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
+        background: var(--m3-surface);
+        color: var(--m3-on-surface);
         font-family: inherit;
         font-size: 11.5px;
         font-weight: 600;
         cursor: pointer;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast);
+      }
+      .drawer-manage-btn:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.95);
       }
       .drawer-close-btn {
-        background: none;
+        background: transparent;
         border: none;
-        padding: 2px;
-        color: var(--secondary-text-color);
+        width: 34px;
+        height: 34px;
+        border-radius: var(--m3-radius-full);
+        padding: 0;
+        color: var(--m3-on-surface-variant);
         cursor: pointer;
         display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast);
+      }
+      .drawer-close-btn:hover {
+        background: var(--m3-state-hover);
+        color: var(--m3-on-surface);
+      }
+      .drawer-close-btn:active {
+        background: var(--m3-state-press);
+        border-radius: var(--m3-radius-md);
+        transform: scale(0.92);
       }
       .drawer-list {
         max-height: 220px;
@@ -5165,10 +5392,10 @@ class PassableScreenTimeCard extends LitElement {
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        padding: 6px 8px;
-        border-radius: 10px;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.16));
-        background: var(--card-background-color, rgba(128, 128, 128, 0.06));
+        padding: 7px 9px;
+        border-radius: var(--m3-radius-md);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
+        background: var(--m3-surface);
       }
       .drawer-dev-left {
         display: flex;
@@ -5179,10 +5406,11 @@ class PassableScreenTimeCard extends LitElement {
       .drawer-dev-name {
         font-size: 12.5px;
         font-weight: 700;
+        color: var(--m3-on-surface);
       }
       .drawer-dev-sub {
         font-size: 11px;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
       }
       .drawer-dev-actions {
         display: flex;
@@ -5194,7 +5422,7 @@ class PassableScreenTimeCard extends LitElement {
         padding: 12px 8px;
         text-align: center;
         font-size: 12.5px;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
       }
       .drawer-timer-banner {
         display: flex;
@@ -5203,20 +5431,20 @@ class PassableScreenTimeCard extends LitElement {
         flex-wrap: wrap;
         gap: 8px;
         padding: 7px 10px;
-        border-radius: 10px;
+        border-radius: var(--m3-radius-md);
         font-size: 12px;
       }
       .drawer-timer-banner.sky {
-        background: rgba(14, 165, 233, 0.12);
-        border: 1px solid rgba(14, 165, 233, 0.3);
+        background: color-mix(in srgb, var(--m3-info) 14%, var(--m3-surface));
+        border: 1px solid color-mix(in srgb, var(--m3-info) 32%, transparent);
       }
       .drawer-timer-banner.amber {
-        background: rgba(245, 158, 11, 0.12);
-        border: 1px solid rgba(245, 158, 11, 0.3);
+        background: color-mix(in srgb, var(--m3-warn) 14%, var(--m3-surface));
+        border: 1px solid color-mix(in srgb, var(--m3-warn) 32%, transparent);
       }
       .drawer-timer-banner.violet {
-        background: rgba(139, 92, 246, 0.12);
-        border: 1px solid rgba(139, 92, 246, 0.3);
+        background: color-mix(in srgb, var(--m3-tertiary) 14%, var(--m3-surface));
+        border: 1px solid color-mix(in srgb, var(--m3-tertiary) 32%, transparent);
       }
       .drawer-timer-info,
       .drawer-timer-btns {
@@ -5239,7 +5467,7 @@ class PassableScreenTimeCard extends LitElement {
         font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.04em;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
       }
       .quick-chips-row {
         display: flex;
@@ -5247,67 +5475,78 @@ class PassableScreenTimeCard extends LitElement {
         gap: 5px;
       }
       .quick-chip {
-        padding: 4px 10px;
-        border-radius: 999px;
+        padding: 6px 12px;
+        min-height: 32px;
+        border-radius: var(--m3-radius-full);
         font-family: inherit;
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.24));
-        background: var(--card-background-color, rgba(128, 128, 128, 0.08));
-        color: var(--primary-text-color);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
+        background: var(--m3-surface-high);
+        color: var(--m3-on-surface);
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast);
+      }
+      .quick-chip:active:not(:disabled) {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.95);
       }
       .quick-chip.sky {
-        background: rgba(14, 165, 233, 0.14);
-        border-color: rgba(14, 165, 233, 0.38);
-        color: #0284c7;
+        background: color-mix(in srgb, var(--m3-info) 15%, transparent);
+        border-color: color-mix(in srgb, var(--m3-info) 38%, transparent);
+        color: var(--m3-info);
       }
       .quick-chip.amber {
-        background: rgba(245, 158, 11, 0.14);
-        border-color: rgba(245, 158, 11, 0.38);
-        color: #d97706;
+        background: color-mix(in srgb, var(--m3-warn) 15%, transparent);
+        border-color: color-mix(in srgb, var(--m3-warn) 38%, transparent);
+        color: var(--m3-warn);
       }
       .quick-chip.violet {
-        background: rgba(139, 92, 246, 0.14);
-        border-color: rgba(139, 92, 246, 0.38);
-        color: #7c3aed;
+        background: var(--m3-tertiary-container);
+        border-color: color-mix(in srgb, var(--m3-tertiary) 38%, transparent);
+        color: var(--m3-on-tertiary-container);
       }
       .quick-chip.green {
-        background: rgba(34, 197, 94, 0.14);
-        border-color: rgba(34, 197, 94, 0.38);
-        color: #16a34a;
+        background: color-mix(in srgb, var(--m3-good) 15%, transparent);
+        border-color: color-mix(in srgb, var(--m3-good) 38%, transparent);
+        color: var(--m3-good);
       }
       .quick-chip.danger {
-        background: rgba(239, 68, 68, 0.14);
-        border-color: rgba(239, 68, 68, 0.38);
-        color: #dc2626;
+        background: color-mix(in srgb, var(--m3-danger) 15%, transparent);
+        border-color: color-mix(in srgb, var(--m3-danger) 38%, transparent);
+        color: var(--m3-danger);
       }
       .icon-mini-btn {
-        width: 28px;
-        height: 28px;
-        border-radius: 8px;
+        width: 34px;
+        height: 34px;
+        border-radius: var(--m3-radius-full);
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.22));
-        background: var(--card-background-color, rgba(128, 128, 128, 0.08));
-        color: var(--secondary-text-color);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
+        background: var(--m3-surface-high);
+        color: var(--m3-on-surface-variant);
         cursor: pointer;
         padding: 0;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast);
+      }
+      .icon-mini-btn:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.92);
       }
       .icon-mini-btn.active {
-        color: #0284c7;
-        border-color: rgba(14, 165, 233, 0.45);
-        background: rgba(14, 165, 233, 0.14);
+        color: var(--m3-info);
+        border-color: color-mix(in srgb, var(--m3-info) 45%, transparent);
+        background: color-mix(in srgb, var(--m3-info) 14%, transparent);
       }
       .icon-mini-btn.danger {
-        color: #dc2626;
+        color: var(--m3-danger);
       }
 
       /* FOOTER STRIP */
       .engine-footer-strip {
         padding-top: 6px;
-        border-top: 1px solid var(--divider-color, rgba(128, 128, 128, 0.16));
+        border-top: 1px solid color-mix(in srgb, var(--m3-outline-variant) 60%, transparent);
         display: flex;
         flex-wrap: wrap;
         align-items: center;
@@ -5323,40 +5562,47 @@ class PassableScreenTimeCard extends LitElement {
         display: inline-flex;
         align-items: center;
         gap: 4px;
-        padding: 2px 9px;
-        border-radius: 999px;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.22));
-        background: var(--secondary-background-color, rgba(128, 128, 128, 0.1));
-        color: var(--secondary-text-color);
+        padding: 4px 10px;
+        min-height: 28px;
+        border-radius: var(--m3-radius-full);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 60%, transparent);
+        background: var(--m3-surface);
+        color: var(--m3-on-surface-variant);
         font-family: inherit;
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast);
+      }
+      .footer-chip:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.95);
       }
       .footer-chip.sky {
-        background: rgba(14, 165, 233, 0.15);
-        border-color: rgba(14, 165, 233, 0.35);
-        color: #0284c7;
+        background: color-mix(in srgb, var(--m3-info) 15%, transparent);
+        border-color: color-mix(in srgb, var(--m3-info) 35%, transparent);
+        color: var(--m3-info);
       }
       .footer-chip.amber {
-        background: rgba(245, 158, 11, 0.15);
-        border-color: rgba(245, 158, 11, 0.38);
-        color: #d97706;
+        background: color-mix(in srgb, var(--m3-warn) 15%, transparent);
+        border-color: color-mix(in srgb, var(--m3-warn) 38%, transparent);
+        color: var(--m3-warn);
       }
       .footer-chip.danger {
-        background: rgba(239, 68, 68, 0.15);
-        border-color: rgba(239, 68, 68, 0.38);
-        color: #dc2626;
+        background: color-mix(in srgb, var(--m3-danger) 15%, transparent);
+        border-color: color-mix(in srgb, var(--m3-danger) 38%, transparent);
+        color: var(--m3-danger);
       }
       .footer-command-link,
       .inline-link-btn {
         background: none;
         border: none;
-        padding: 0;
+        padding: 4px 6px;
+        border-radius: var(--m3-radius-sm);
         font-family: inherit;
         font-size: 12px;
         font-weight: 700;
-        color: var(--primary-color, #0284c7);
+        color: var(--m3-primary);
         cursor: pointer;
       }
 
@@ -5365,19 +5611,19 @@ class PassableScreenTimeCard extends LitElement {
         position: fixed;
         bottom: 18px;
         right: 18px;
-        z-index: 10002;
-        padding: 7px 14px;
-        border-radius: 10px;
-        background: var(--ha-card-background, #1c1c1e);
-        border: 1px solid var(--primary-color, #0284c7);
-        color: var(--primary-text-color);
+        z-index: 10003;
+        padding: 8px 14px;
+        border-radius: var(--m3-radius-md);
+        background: var(--m3-surface-highest);
+        border: 1px solid var(--m3-primary);
+        color: var(--m3-on-surface);
         font-size: 12.5px;
         font-weight: 600;
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+        box-shadow: var(--md-sys-elevation-level3, 0 8px 24px rgba(0, 0, 0, 0.35));
         pointer-events: none;
       }
 
-      /* COMMAND CENTER MODAL */
+      /* COMMAND CENTER MODAL & M3 BASIC CONFIRM DIALOG */
       @keyframes ha-popup-backdrop-fade-in {
         from { opacity: 0; }
         to { opacity: 1; }
@@ -5394,10 +5640,20 @@ class PassableScreenTimeCard extends LitElement {
         from { opacity: 1; transform: translateY(0) scale(1); }
         to { opacity: 0; transform: translateY(12px) scale(0.97); }
       }
+      @keyframes ha-popup-sheet-in {
+        from { transform: translateY(100%); opacity: 0.5; }
+        to { transform: translateY(0); opacity: 1; }
+      }
+      @keyframes ha-popup-sheet-out {
+        from { transform: translateY(0); opacity: 1; }
+        to { transform: translateY(100%); opacity: 0; }
+      }
       .popup-overlay {
         position: fixed;
         inset: 0;
-        background-color: var(--mdc-dialog-scrim-color, rgba(0, 0, 0, 0.42));
+        background-color: var(--mdc-dialog-scrim-color, var(--dialog-backdrop-background, rgba(0, 0, 0, 0.32)));
+        backdrop-filter: var(--ha-dialog-scrim-backdrop-filter, var(--dialog-backdrop-filter, none));
+        -webkit-backdrop-filter: var(--ha-dialog-scrim-backdrop-filter, var(--dialog-backdrop-filter, none));
         display: flex;
         justify-content: center;
         align-items: center;
@@ -5405,57 +5661,145 @@ class PassableScreenTimeCard extends LitElement {
         box-sizing: border-box;
         overscroll-behavior: contain;
         z-index: 9999;
-        animation: ha-popup-backdrop-fade-in 220ms cubic-bezier(0.2, 0, 0, 1) forwards;
+        animation: ha-popup-backdrop-fade-in var(--m3-effects-default) forwards;
       }
       .popup-overlay.pin-overlay {
         z-index: 10001;
       }
+      .popup-overlay.confirm-overlay {
+        z-index: 10002;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+      }
       .popup-overlay.closing {
-        animation: ha-popup-backdrop-fade-out 170ms cubic-bezier(0.2, 0, 0, 1) forwards;
+        animation: ha-popup-backdrop-fade-out var(--m3-effects-fast) forwards;
       }
       .popup-content {
-        background-color: var(--ha-card-background, var(--card-background-color, #fff));
+        background-color: var(--ha-dialog-surface-background, var(--m3-surface-high));
         padding: 16px 18px 20px;
-        border-radius: var(--ha-dialog-border-radius, var(--ha-card-border-radius, 24px));
+        border-radius: var(--ha-dialog-border-radius, var(--m3-radius-card));
         width: 100%;
         max-width: 540px;
         max-height: 90vh;
         overflow: hidden;
-        color: var(--primary-text-color);
+        color: var(--m3-on-surface);
         display: flex;
         flex-direction: column;
         gap: 10px;
-        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.4);
-        border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.1));
+        box-shadow: var(--md-sys-elevation-level3, 0 16px 40px rgba(0, 0, 0, 0.35));
+        border: none;
         box-sizing: border-box;
-        animation: ha-popup-dialog-in 220ms cubic-bezier(0.2, 0, 0, 1) forwards;
+        animation: ha-popup-dialog-in var(--m3-spatial-default) forwards;
       }
       .popup-content.pin-dialog {
         max-width: 360px;
       }
       .popup-content.closing {
-        animation: ha-popup-dialog-out 170ms cubic-bezier(0.2, 0, 0, 1) forwards;
+        animation: ha-popup-dialog-out var(--m3-effects-fast) forwards;
       }
       .drag-handle {
         display: none;
       }
-      @media (max-width: 560px) {
-        .popup-overlay {
+      .m3-confirm-dialog {
+        background-color: var(--ha-dialog-surface-background, var(--m3-surface-high));
+        color: var(--m3-on-surface);
+        border-radius: 28px;
+        width: 100%;
+        max-width: 340px;
+        padding: 24px;
+        box-sizing: border-box;
+        box-shadow: var(--md-sys-elevation-level3, 0 16px 40px rgba(0, 0, 0, 0.35));
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        animation: ha-popup-dialog-in var(--m3-spatial-default) forwards;
+      }
+      .m3-confirm-title {
+        margin: 0;
+        font-family: var(--ha-font-family-heading, var(--font-family, inherit));
+        font-size: var(--md-sys-typescale-headline-small-size, 20px);
+        font-weight: var(--md-sys-typescale-headline-small-weight, 600);
+        color: var(--m3-on-surface);
+      }
+      .m3-confirm-body {
+        margin: 0;
+        font-size: var(--md-sys-typescale-body-medium-size, 14px);
+        line-height: 1.45;
+        color: var(--m3-on-surface-variant);
+      }
+      .m3-confirm-actions {
+        display: flex;
+        justify-content: flex-end;
+        align-items: center;
+        gap: 8px;
+        margin-top: 6px;
+      }
+      .m3-btn-text {
+        min-height: 40px;
+        padding: 0 16px;
+        border-radius: var(--m3-radius-full);
+        border: none;
+        background: transparent;
+        color: var(--m3-primary);
+        font-family: inherit;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast);
+      }
+      .m3-btn-text:hover {
+        background: var(--m3-state-hover);
+      }
+      .m3-btn-text:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.96);
+      }
+      .m3-btn-filled {
+        min-height: 40px;
+        padding: 0 20px;
+        border-radius: var(--m3-radius-full);
+        border: none;
+        background: var(--m3-primary);
+        color: var(--m3-on-primary);
+        font-family: inherit;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast);
+      }
+      .m3-btn-filled.danger {
+        background: var(--m3-error);
+        color: #ffffff;
+      }
+      .m3-btn-filled:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.96);
+      }
+
+      @media (max-width: 768px) {
+        .popup-overlay:not(.confirm-overlay) {
           align-items: flex-end;
           padding: 0;
         }
         .popup-content {
           max-width: 100%;
-          border-bottom-left-radius: 0;
-          border-bottom-right-radius: 0;
+          border-radius: var(--ha-dialog-border-radius, 28px) var(--ha-dialog-border-radius, 28px) 0 0;
+          padding-bottom: max(24px, env(safe-area-inset-bottom, 24px));
+          animation: ha-popup-sheet-in var(--m3-spatial-default) forwards;
+        }
+        .popup-content.closing {
+          animation: ha-popup-sheet-out var(--m3-effects-fast) forwards;
         }
         .drag-handle {
           display: block;
-          width: 36px;
+          width: 32px;
           height: 4px;
-          border-radius: 999px;
-          background: var(--divider-color, rgba(128, 128, 128, 0.4));
-          margin: 0 auto 4px;
+          border-radius: var(--m3-radius-full);
+          background: var(--ha-bottom-sheet-handle-color, var(--m3-on-surface-variant));
+          opacity: 0.4;
+          margin: -4px auto 10px;
+          flex-shrink: 0;
         }
       }
       .popup-header {
@@ -5464,7 +5808,8 @@ class PassableScreenTimeCard extends LitElement {
         justify-content: space-between;
         gap: 10px;
         padding-bottom: 10px;
-        border-bottom: 1px solid var(--divider-color, rgba(128, 128, 128, 0.16));
+        border-bottom: 1px solid var(--m3-outline-variant);
+        flex-shrink: 0;
       }
       .popup-header-left {
         display: flex;
@@ -5474,33 +5819,55 @@ class PassableScreenTimeCard extends LitElement {
       }
       .popup-header h3 {
         margin: 0;
-        font-size: 16px;
-        font-weight: 700;
+        font-family: var(--ha-font-family-heading, var(--font-family, inherit));
+        font-size: var(--md-sys-typescale-title-large-size, 1.15rem);
+        font-weight: var(--md-sys-typescale-emphasized-title-large-weight, 600);
+        color: var(--ha-dialog-header-title-color, var(--m3-on-surface));
       }
       .popup-header-sub {
         font-size: 12px;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
+        font-variant-numeric: tabular-nums;
       }
       .popup-header-actions {
         display: flex;
         align-items: center;
         gap: 6px;
+        flex-shrink: 0;
       }
       .close-button {
-        background: none;
+        background: transparent;
         border: none;
-        padding: 4px;
+        width: 40px;
+        height: 40px;
+        padding: 0;
         cursor: pointer;
-        color: var(--primary-text-color);
+        color: var(--m3-on-surface-variant);
         display: flex;
-        border-radius: 50%;
+        align-items: center;
+        justify-content: center;
+        border-radius: var(--m3-radius-full);
+        flex-shrink: 0;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast), color var(--m3-effects-fast);
+      }
+      .close-button:hover {
+        background-color: var(--m3-state-hover);
+        color: var(--m3-on-surface);
+      }
+      .close-button:active {
+        background-color: var(--m3-state-press);
+        border-radius: var(--m3-radius-md);
+        transform: scale(0.92);
+      }
+      .close-button ha-icon {
+        --mdc-icon-size: 20px;
       }
       .popup-tabs {
         display: grid;
         grid-template-columns: repeat(4, minmax(0, 1fr));
-        background: var(--secondary-background-color, rgba(128, 128, 128, 0.12));
+        background: var(--m3-surface);
         padding: 4px;
-        border-radius: 14px;
+        border-radius: var(--m3-radius-lg);
         gap: 4px;
       }
       .popup-tab {
@@ -5510,22 +5877,27 @@ class PassableScreenTimeCard extends LitElement {
         align-items: center;
         justify-content: center;
         gap: 3px;
-        padding: 7px 4px;
-        border-radius: 10px;
+        padding: 8px 4px;
+        border-radius: var(--m3-radius-md);
         background: transparent;
         border: none;
         font-family: inherit;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-default), color var(--m3-effects-fast);
+      }
+      .popup-tab:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.96);
       }
       .popup-tab ha-icon {
         --mdc-icon-size: 16px;
       }
       .popup-tab.active-tab {
-        background: var(--primary-color, #0284c7);
-        color: var(--text-primary-color, #ffffff);
+        background: var(--m3-primary);
+        color: var(--m3-on-primary);
         font-weight: 700;
       }
       .modal-scroll-area {
@@ -5544,7 +5916,7 @@ class PassableScreenTimeCard extends LitElement {
         padding: 28px 12px;
         text-align: center;
         font-size: 13px;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
       }
 
       /* KPI & SECTION CARDS */
@@ -5558,32 +5930,33 @@ class PassableScreenTimeCard extends LitElement {
         flex-direction: column;
         gap: 2px;
         padding: 8px 9px;
-        border-radius: 12px;
-        background: var(--secondary-background-color, rgba(128, 128, 128, 0.08));
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.16));
+        border-radius: var(--m3-radius-md);
+        background: var(--m3-surface);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
       }
       .kpi-card.warn {
-        border-color: rgba(245, 158, 11, 0.45);
-        background: rgba(245, 158, 11, 0.1);
+        border-color: color-mix(in srgb, var(--m3-warn) 45%, transparent);
+        background: color-mix(in srgb, var(--m3-warn) 12%, var(--m3-surface));
       }
       .kpi-label {
         font-size: 11.5px;
         font-weight: 700;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
       }
       .kpi-val {
         font-size: 16px;
         font-weight: 800;
         font-variant-numeric: tabular-nums;
+        color: var(--m3-on-surface);
       }
-      .kpi-val.green { color: #16a34a; }
-      .kpi-val.amber { color: #d97706; }
-      .kpi-val.sky { color: #0284c7; }
+      .kpi-val.green { color: var(--m3-good); }
+      .kpi-val.amber { color: var(--m3-warn); }
+      .kpi-val.sky { color: var(--m3-info); }
 
       .passable-section-card {
-        background: var(--secondary-background-color, rgba(128, 128, 128, 0.08));
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.14));
-        border-radius: 16px;
+        background: var(--m3-surface);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
+        border-radius: var(--m3-radius-lg);
         padding: 11px 12px;
         display: flex;
         flex-direction: column;
@@ -5600,11 +5973,12 @@ class PassableScreenTimeCard extends LitElement {
         font-weight: 800;
         letter-spacing: 0.04em;
         text-transform: uppercase;
+        color: var(--m3-on-surface);
       }
       .muted-hint {
         margin: 0;
         font-size: 12px;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
         line-height: 1.4;
       }
       .room-card-header {
@@ -5622,6 +5996,7 @@ class PassableScreenTimeCard extends LitElement {
       .room-card-title {
         font-size: 13.5px;
         font-weight: 700;
+        color: var(--m3-on-surface);
       }
       .room-card-controls {
         display: flex;
@@ -5629,23 +6004,29 @@ class PassableScreenTimeCard extends LitElement {
         gap: 6px;
       }
       .room-pill-toggle {
-        padding: 4px 10px;
-        border-radius: 999px;
+        padding: 5px 11px;
+        min-height: 30px;
+        border-radius: var(--m3-radius-full);
         font-family: inherit;
         font-size: 12px;
         font-weight: 700;
         cursor: pointer;
         border: 1px solid transparent;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast);
+      }
+      .room-pill-toggle:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.95);
       }
       .room-pill-toggle.green {
-        background: rgba(34, 197, 94, 0.15);
-        border-color: rgba(34, 197, 94, 0.4);
-        color: #16a34a;
+        background: color-mix(in srgb, var(--m3-good) 16%, transparent);
+        border-color: color-mix(in srgb, var(--m3-good) 40%, transparent);
+        color: var(--m3-good);
       }
       .room-pill-toggle.amber {
-        background: rgba(245, 158, 11, 0.15);
-        border-color: rgba(245, 158, 11, 0.4);
-        color: #d97706;
+        background: color-mix(in srgb, var(--m3-warn) 16%, transparent);
+        border-color: color-mix(in srgb, var(--m3-warn) 40%, transparent);
+        color: var(--m3-warn);
       }
       .usage-progress-row,
       .activity-device-block {
@@ -5657,24 +6038,25 @@ class PassableScreenTimeCard extends LitElement {
         display: flex;
         justify-content: space-between;
         font-size: 12px;
+        font-variant-numeric: tabular-nums;
       }
       .progress-track {
         width: 100%;
         height: 7px;
-        border-radius: 999px;
-        background: rgba(148, 163, 184, 0.22);
+        border-radius: var(--m3-radius-full);
+        background: var(--m3-surface-highest);
         overflow: hidden;
       }
       .progress-fill {
         height: 100%;
-        border-radius: 999px;
-        background: #22c55e;
+        border-radius: var(--m3-radius-full);
+        background: var(--m3-good);
       }
       .progress-fill.warn {
-        background: #f59e0b;
+        background: var(--m3-warn);
       }
       .progress-fill.over {
-        background: #ef4444;
+        background: var(--m3-danger);
       }
       .control-card-actions {
         display: flex;
@@ -5692,29 +6074,37 @@ class PassableScreenTimeCard extends LitElement {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 5px 10px;
-        border-radius: 999px;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.25));
-        background: var(--card-background-color, rgba(128, 128, 128, 0.08));
-        color: var(--primary-text-color);
+        padding: 6px 11px;
+        min-height: 32px;
+        border-radius: var(--m3-radius-full);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
+        background: var(--m3-surface-high);
+        color: var(--m3-on-surface);
         font-family: inherit;
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast);
+      }
+      .restriction-pill-btn:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.95);
       }
       .restriction-pill-btn.active {
-        background: rgba(239, 68, 68, 0.14);
-        border-color: rgba(239, 68, 68, 0.45);
-        color: #dc2626;
+        background: color-mix(in srgb, var(--m3-danger) 15%, transparent);
+        border-color: color-mix(in srgb, var(--m3-danger) 45%, transparent);
+        color: var(--m3-danger);
       }
       .restriction-dot {
         width: 7px;
         height: 7px;
-        border-radius: 50%;
-        background: #94a3b8;
+        border-radius: var(--m3-radius-full);
+        background: var(--m3-on-surface-variant);
+        opacity: 0.5;
       }
       .restriction-dot.active {
-        background: #ef4444;
+        background: var(--m3-danger);
+        opacity: 1;
       }
       .restriction-state {
         font-size: 11px;
@@ -5731,53 +6121,64 @@ class PassableScreenTimeCard extends LitElement {
         display: inline-flex;
         align-items: center;
         gap: 5px;
-        padding: 4px 10px;
-        border-radius: 999px;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.24));
-        background: var(--secondary-background-color, rgba(128, 128, 128, 0.08));
-        color: var(--secondary-text-color);
+        padding: 6px 11px;
+        min-height: 32px;
+        border-radius: var(--m3-radius-full);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
+        background: var(--m3-surface);
+        color: var(--m3-on-surface-variant);
         font-family: inherit;
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast);
+      }
+      .device-switch-pill:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.95);
       }
       .device-switch-pill.active {
-        background: var(--primary-color, #0284c7);
-        border-color: var(--primary-color, #0284c7);
-        color: #ffffff;
+        background: var(--m3-primary);
+        border-color: var(--m3-primary);
+        color: var(--m3-on-primary);
       }
       .segmented-tabs {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 4px;
         padding: 4px;
-        border-radius: 12px;
-        background: var(--secondary-background-color, rgba(128, 128, 128, 0.12));
+        border-radius: var(--m3-radius-md);
+        background: var(--m3-surface);
       }
       .segmented-tabs.two-up {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
       .seg-tab {
-        padding: 6px 8px;
-        border-radius: 9px;
+        padding: 7px 8px;
+        min-height: 34px;
+        border-radius: var(--m3-radius-sm);
         border: none;
         background: transparent;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
         font-family: inherit;
         font-size: 12px;
         font-weight: 700;
         cursor: pointer;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast);
+      }
+      .seg-tab:active {
+        transform: scale(0.96);
       }
       .seg-tab.active.sky {
-        background: #0284c7;
+        background: var(--m3-info);
         color: #ffffff;
       }
       .seg-tab.active.amber {
-        background: #d97706;
+        background: var(--m3-warn);
         color: #ffffff;
       }
       .seg-tab.active.violet {
-        background: #7c3aed;
+        background: var(--m3-tertiary);
         color: #ffffff;
       }
       .preset-chips-row {
@@ -5786,20 +6187,26 @@ class PassableScreenTimeCard extends LitElement {
         gap: 6px;
       }
       .preset-chip {
-        padding: 5px 10px;
-        border-radius: 999px;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.25));
-        background: var(--card-background-color, rgba(128, 128, 128, 0.08));
-        color: var(--primary-text-color);
+        padding: 6px 11px;
+        min-height: 32px;
+        border-radius: var(--m3-radius-full);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
+        background: var(--m3-surface-high);
+        color: var(--m3-on-surface);
         font-family: inherit;
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast);
+      }
+      .preset-chip:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.95);
       }
       .preset-chip.active {
-        background: var(--primary-color, #0284c7);
-        border-color: var(--primary-color, #0284c7);
-        color: #ffffff;
+        background: var(--m3-primary);
+        border-color: var(--m3-primary);
+        color: var(--m3-on-primary);
       }
       .two-col-grid {
         display: grid;
@@ -5814,25 +6221,25 @@ class PassableScreenTimeCard extends LitElement {
       .field-label {
         font-size: 11.5px;
         font-weight: 700;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
       }
       .field-input,
       .template-select,
       .rule-name-input {
         width: 100%;
         box-sizing: border-box;
-        padding: 7px 10px;
-        border-radius: 9px;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.28));
-        background: var(--card-background-color, rgba(128, 128, 128, 0.06));
-        color: var(--primary-text-color);
+        padding: 8px 10px;
+        border-radius: var(--m3-radius-sm);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 70%, transparent);
+        background: var(--m3-surface-highest);
+        color: var(--m3-on-surface);
         font-family: inherit;
         font-size: 13px;
       }
       .template-select {
         width: auto;
         font-size: 12px;
-        padding: 4px 8px;
+        padding: 5px 8px;
       }
       .inline-check-row {
         display: flex;
@@ -5853,34 +6260,42 @@ class PassableScreenTimeCard extends LitElement {
         align-items: center;
         justify-content: center;
         gap: 6px;
-        padding: 9px 14px;
-        border-radius: 11px;
+        padding: 10px 16px;
+        min-height: 40px;
+        border-radius: var(--m3-radius-full);
         font-family: inherit;
         font-size: 13px;
         font-weight: 700;
         cursor: pointer;
         border: 1px solid transparent;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), opacity var(--m3-effects-fast);
+      }
+      .primary-cta-btn:active:not(:disabled),
+      .secondary-cta-btn:active,
+      .danger-outline-btn:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.97);
       }
       .primary-cta-btn {
-        background: var(--primary-color, #0284c7);
-        color: #ffffff;
+        background: var(--m3-primary);
+        color: var(--m3-on-primary);
       }
-      .primary-cta-btn.sky { background: #0284c7; color: #ffffff; }
-      .primary-cta-btn.amber { background: #d97706; color: #ffffff; }
-      .primary-cta-btn.violet { background: #7c3aed; color: #ffffff; }
+      .primary-cta-btn.sky { background: var(--m3-info); color: #ffffff; }
+      .primary-cta-btn.amber { background: var(--m3-warn); color: #ffffff; }
+      .primary-cta-btn.violet { background: var(--m3-tertiary); color: #ffffff; }
       .primary-cta-btn:disabled {
         opacity: 0.45;
         cursor: default;
       }
       .secondary-cta-btn {
-        background: var(--card-background-color, rgba(128, 128, 128, 0.1));
-        border-color: var(--divider-color, rgba(128, 128, 128, 0.28));
-        color: var(--primary-text-color);
+        background: var(--m3-surface-high);
+        border-color: color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
+        color: var(--m3-on-surface);
       }
       .danger-outline-btn {
         background: transparent;
-        border-color: rgba(239, 68, 68, 0.5);
-        color: #dc2626;
+        border-color: color-mix(in srgb, var(--m3-danger) 50%, transparent);
+        color: var(--m3-danger);
       }
 
       /* SCHEDULE RULES & M3 SWITCH */
@@ -5893,56 +6308,60 @@ class PassableScreenTimeCard extends LitElement {
       .switch-title {
         font-size: 13px;
         font-weight: 700;
+        color: var(--m3-on-surface);
       }
       .switch-sub {
         font-size: 11.5px;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
       }
       .m3-switch {
         width: 44px;
         height: 26px;
-        border-radius: 999px;
-        border: 1.5px solid var(--divider-color, #94a3b8);
-        background: rgba(148, 163, 184, 0.24);
+        border-radius: var(--m3-radius-full);
+        border: none;
+        background: var(--m3-surface-highest);
         position: relative;
         cursor: pointer;
         padding: 0;
         flex-shrink: 0;
+        transition: background var(--m3-effects-fast), transform var(--m3-spatial-fast);
+      }
+      .m3-switch:active {
+        transform: scale(0.95);
       }
       .m3-switch.small {
-        width: 36px;
+        width: 38px;
         height: 22px;
       }
       .m3-switch.on {
-        background: var(--primary-color, #0284c7);
-        border-color: var(--primary-color, #0284c7);
+        background: var(--m3-primary);
       }
       .m3-knob {
         position: absolute;
         top: 50%;
         left: 3px;
-        width: 18px;
-        height: 18px;
-        border-radius: 50%;
+        width: 20px;
+        height: 20px;
+        border-radius: var(--m3-radius-full);
         background: #ffffff;
         transform: translateY(-50%);
-        transition: left 0.18s ease;
+        transition: left var(--m3-spatial-fast);
       }
       .m3-switch.small .m3-knob {
-        width: 14px;
-        height: 14px;
+        width: 16px;
+        height: 16px;
       }
       .m3-switch.on .m3-knob {
-        left: calc(100% - 21px);
+        left: calc(100% - 23px);
       }
       .m3-switch.small.on .m3-knob {
-        left: calc(100% - 17px);
+        left: calc(100% - 19px);
       }
       .schedule-rule-card {
         padding: 10px;
-        border-radius: 12px;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.2));
-        background: var(--card-background-color, rgba(128, 128, 128, 0.05));
+        border-radius: var(--m3-radius-md);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
+        background: var(--m3-surface-high);
         display: flex;
         flex-direction: column;
         gap: 8px;
@@ -5955,7 +6374,7 @@ class PassableScreenTimeCard extends LitElement {
       }
       .rule-name-input {
         font-weight: 700;
-        padding: 5px 8px;
+        padding: 6px 9px;
       }
       .rule-header-actions {
         display: flex;
@@ -5976,15 +6395,21 @@ class PassableScreenTimeCard extends LitElement {
         flex: 1;
       }
       .tiny-preset-btn {
-        padding: 2px 7px;
-        border-radius: 6px;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.22));
+        padding: 4px 9px;
+        min-height: 28px;
+        border-radius: var(--m3-radius-full);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
         background: transparent;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
         font-family: inherit;
         font-size: 11px;
         font-weight: 600;
         cursor: pointer;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast);
+      }
+      .tiny-preset-btn:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.95);
       }
       .day-chips {
         display: flex;
@@ -5993,37 +6418,47 @@ class PassableScreenTimeCard extends LitElement {
       }
       .day-chip {
         flex: 1;
-        height: 32px;
-        border-radius: 50%;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.28));
-        background: var(--secondary-background-color, rgba(128, 128, 128, 0.1));
-        color: var(--secondary-text-color);
+        height: 36px;
+        border-radius: var(--m3-radius-full);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
+        background: var(--m3-surface);
+        color: var(--m3-on-surface-variant);
         font-family: inherit;
         font-size: 12px;
         font-weight: 700;
         cursor: pointer;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast);
+      }
+      .day-chip:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.93);
       }
       .day-chip.selected {
-        background: var(--primary-color, #0284c7);
-        border-color: var(--primary-color, #0284c7);
-        color: #ffffff;
+        background: var(--m3-primary);
+        border-color: var(--m3-primary);
+        color: var(--m3-on-primary);
       }
       .seg-mini-btn {
         flex: 1;
-        padding: 5px 8px;
-        border-radius: 8px;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.24));
+        padding: 6px 8px;
+        min-height: 32px;
+        border-radius: var(--m3-radius-sm);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
         background: transparent;
-        color: var(--secondary-text-color);
+        color: var(--m3-on-surface-variant);
         font-family: inherit;
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
+        transition: transform var(--m3-spatial-fast);
+      }
+      .seg-mini-btn:active {
+        transform: scale(0.96);
       }
       .seg-mini-btn.active {
-        background: rgba(2, 132, 199, 0.16);
-        border-color: #0284c7;
-        color: #0284c7;
+        background: var(--m3-primary-container);
+        border-color: var(--m3-primary);
+        color: var(--m3-on-primary-container);
       }
 
       /* ACTIVITY & MANAGE */
@@ -6033,29 +6468,29 @@ class PassableScreenTimeCard extends LitElement {
         gap: 5px;
       }
       .app-badge {
-        padding: 2px 8px;
-        border-radius: 6px;
+        padding: 3px 9px;
+        border-radius: var(--m3-radius-sm);
         font-size: 11.5px;
         font-weight: 600;
-        background: var(--card-background-color, rgba(128, 128, 128, 0.1));
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.2));
+        background: var(--m3-surface-high);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
       }
       .manage-device-item {
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.18));
-        border-radius: 10px;
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
+        border-radius: var(--m3-radius-md);
         overflow: hidden;
       }
       .manage-device-header {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 8px 10px;
+        padding: 9px 10px;
         cursor: pointer;
-        background: var(--card-background-color, rgba(128, 128, 128, 0.05));
+        background: var(--m3-surface-high);
       }
       .manage-device-body {
         padding: 10px;
-        border-top: 1px solid var(--divider-color, rgba(128, 128, 128, 0.14));
+        border-top: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
         display: flex;
         flex-direction: column;
         gap: 8px;
@@ -6064,9 +6499,9 @@ class PassableScreenTimeCard extends LitElement {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 6px 8px;
-        border-radius: 8px;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.16));
+        padding: 7px 9px;
+        border-radius: var(--m3-radius-sm);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
       }
 
       /* PIN KEYPAD */
@@ -6079,16 +6514,16 @@ class PassableScreenTimeCard extends LitElement {
       .pin-dot {
         width: 12px;
         height: 12px;
-        border-radius: 50%;
-        border: 1.5px solid var(--secondary-text-color);
+        border-radius: var(--m3-radius-full);
+        border: 1.5px solid var(--m3-on-surface-variant);
       }
       .pin-dot.filled {
-        background: var(--primary-color, #0284c7);
-        border-color: var(--primary-color, #0284c7);
+        background: var(--m3-primary);
+        border-color: var(--m3-primary);
       }
       .pin-error-text {
         text-align: center;
-        color: #dc2626;
+        color: var(--m3-danger);
         font-size: 12px;
         font-weight: 700;
       }
@@ -6099,23 +6534,42 @@ class PassableScreenTimeCard extends LitElement {
       }
       .pin-key {
         height: 48px;
-        border-radius: 12px;
-        border: 1px solid var(--divider-color, rgba(128, 128, 128, 0.24));
-        background: var(--secondary-background-color, rgba(128, 128, 128, 0.1));
-        color: var(--primary-text-color);
+        border-radius: var(--m3-radius-md);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
+        background: var(--m3-surface);
+        color: var(--m3-on-surface);
         font-family: inherit;
         font-size: 18px;
         font-weight: 700;
+        font-variant-numeric: tabular-nums;
         cursor: pointer;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast);
+      }
+      .pin-key:hover {
+        background: var(--m3-surface-highest);
+      }
+      .pin-key:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.94);
       }
       .pin-key.submit {
-        background: var(--primary-color, #0284c7);
-        border-color: var(--primary-color, #0284c7);
-        color: #ffffff;
+        background: var(--m3-primary);
+        border-color: var(--m3-primary);
+        color: var(--m3-on-primary);
         font-size: 14px;
       }
       .pin-key.fn {
         font-size: 16px;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation-duration: 0.01ms !important;
+          animation-iteration-count: 1 !important;
+          transition-duration: 0.01ms !important;
+        }
       }
     `;
   }
@@ -6300,23 +6754,31 @@ class PassableScreenTimeCardEditor extends LitElement {
 
   static get styles() {
     return css`
+      :host {
+        display: block;
+        font-family: var(--ha-font-family-body, var(--font-family, inherit));
+      }
       .editor-container {
         display: flex;
         flex-direction: column;
         gap: 14px;
+        padding: 8px 0;
       }
       .section-box {
-        border: 1px solid var(--divider-color, #e0e0e0);
-        border-radius: 10px;
-        padding: 12px;
+        background: var(--md-sys-color-surface-container, rgba(128, 128, 128, 0.08));
+        border: 1px solid var(--md-sys-color-outline-variant, var(--divider-color, rgba(128, 128, 128, 0.18)));
+        border-radius: var(--md-sys-shape-corner-large, 16px);
+        padding: 14px;
         display: flex;
         flex-direction: column;
         gap: 10px;
       }
       .section-box h3 {
         margin: 0;
-        font-size: 14px;
+        font-family: var(--ha-font-family-heading, var(--font-family, inherit));
+        font-size: 0.95rem;
         font-weight: 700;
+        color: var(--md-sys-color-primary, var(--primary-color));
       }
       .switch-row {
         display: flex;
@@ -6327,19 +6789,26 @@ class PassableScreenTimeCardEditor extends LitElement {
       .form-group {
         display: flex;
         flex-direction: column;
-        gap: 4px;
+        gap: 6px;
       }
       .form-label {
-        font-size: 13px;
-        color: var(--primary-text-color);
+        font-size: 0.9rem;
+        font-weight: 600;
+        color: var(--md-sys-color-on-surface, var(--primary-text-color));
       }
       .custom-select {
-        padding: 8px 10px;
-        border-radius: 8px;
-        border: 1px solid var(--divider-color, #ccc);
-        background: var(--card-background-color, #fff);
-        color: var(--primary-text-color);
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: var(--md-sys-shape-corner-small, 8px);
+        border: 1px solid var(--md-sys-color-outline-variant, var(--divider-color, rgba(128, 128, 128, 0.25)));
+        background: var(--md-sys-color-surface-container-highest, var(--card-background-color, rgba(128, 128, 128, 0.12)));
+        color: var(--md-sys-color-on-surface, var(--primary-text-color));
         font-family: inherit;
+        font-size: 0.95rem;
+      }
+      .custom-select:focus-visible {
+        outline: var(--wa-focus-ring, 3px solid var(--md-sys-color-secondary, var(--primary-color)));
+        outline-offset: 2px;
       }
     `;
   }

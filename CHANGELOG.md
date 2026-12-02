@@ -2,6 +2,14 @@
 
 All notable changes to **Passable Smart Screen Time Engine** will be documented in this file.
 
+## [2.2.0] - 2026-12-01
+
+### ✨ Material 3 Expressive (M3E) Design Overhaul
+- **M3E Token & Surface Hierarchy**: Added full Material 3 Expressive `--m3-*` design tokens (`--m3-surface-low` through `--m3-surface-highest`, accent roles, harmonized semantic/wind-down tones via `color-mix()`, shape scale, spring motion curves, state layers, and focus rings), updating `ha-card` to `--m3-radius-card` and `--m3-surface-low`.
+- **Custom M3 Basic Confirmation Dialog**: Replaced `window.confirm()` in `_deleteDevice()` with an in-Shadow-DOM M3 Basic Confirmation Dialog (`28px` radius, `--m3-surface-high`, pill Cancel text button + filled error Remove button, `Escape` key and scrim dismissal).
+- **Leading-Left Dialog Close Button & Scroll Lock Fix**: Moved the `40×40px` circular `.close-button` to the leading left of both the **Screen Time Command Center** and **Parent PIN Required** modal headers, and fixed background scroll locking inside `_runProtectedAction()` when the PIN modal opens.
+- **Theme-Adaptive Surfaces & Accessibility**: Replaced `--secondary-background-color` on neutral tiles/tracks/tabs and removed `#1c1c1e` and `#fff` fallbacks across the card and Visual Editor; added `getGridOptions()`, upgraded icon/lock touch targets (`34–40px`), `:active` corner-radius morphing, `28px 28px 0 0` mobile bottom sheet with `32×4px` drag handle, `:focus-visible` focus rings, and `@media (prefers-reduced-motion: reduce)`.
+
 ## [2.1.0] - 2026-11-24
 
 ### ✨ Added

@@ -6,7 +6,7 @@
  * Version 2.0.0 - Passable Suite Summary Card + Inline Quick-Drawer + 4-Tab Command Center
  */
 
-const CARD_VERSION = "2.3.1";
+const CARD_VERSION = "2.4.0";
 const ENGINE_DOMAIN = "passable_smart_screen_time_engine";
 
 const LitElement = Object.getPrototypeOf(
@@ -105,6 +105,7 @@ class PassableScreenTimeCard extends LitElement {
       subtitle: "Smart Screen Time & Lockout Hub",
       display_mode: "summary",
       layout: "compact",
+      detail_mode: "expand",
       show_header: false,
       show_summary_strip: false,
       show_footer_strip: false,
@@ -275,6 +276,7 @@ class PassableScreenTimeCard extends LitElement {
           : "Smart Screen Time & Lockout Hub",
       display_mode: displayMode,
       layout,
+      detail_mode: config.detail_mode === "popup" ? "popup" : "expand",
       show_header:
         config.show_header !== undefined
           ? config.show_header !== false
@@ -294,7 +296,9 @@ class PassableScreenTimeCard extends LitElement {
       hide_admin_setup: config.hide_admin_setup === true,
     };
 
-    if (!this._drawerInitialized && this.config.default_expanded_drawer) {
+    if (this.config.detail_mode === "popup") {
+      this._drawerMode = null;
+    } else if (!this._drawerInitialized && this.config.default_expanded_drawer) {
       this._drawerMode = this.config.default_expanded_drawer;
     }
     this._drawerInitialized = true;
@@ -976,6 +980,10 @@ class PassableScreenTimeCard extends LitElement {
   // =========================================================================
 
   _toggleDrawer(mode, ev = null) {
+    if (this.config?.detail_mode === "popup" && this.config?.display_mode !== "full") {
+      this._openModal("controls", mode === "all" ? null : mode, ev);
+      return;
+    }
     if (ev) ev.stopPropagation();
     this._fireHaptic("light");
     this._drawerMode = this._drawerMode === mode ? null : mode;
@@ -2323,7 +2331,7 @@ class PassableScreenTimeCard extends LitElement {
   }
 
   _renderInlineDrawer(devices) {
-    if (!this._drawerMode) return "";
+    if (this.config?.detail_mode === "popup" || !this._drawerMode) return "";
 
     if (this._drawerMode === "all") {
       const entries = Object.entries(devices || {}).filter(([, d]) => {
@@ -4399,7 +4407,7 @@ class PassableScreenTimeCard extends LitElement {
                 ${layout === "strip"
                   ? html`
                       ${this._renderMinimalStripCard(devices, metrics)}
-                      ${this._renderInlineDrawer(devices)}
+                      ${c.detail_mode !== "popup" ? this._renderInlineDrawer(devices) : ""}
                       ${c.show_footer_strip === true
                         ? this._renderFooterStrip(restrictions, metrics)
                         : ""}
@@ -4435,7 +4443,7 @@ class PassableScreenTimeCard extends LitElement {
                               </div>
                             `}
 
-                      ${this._renderInlineDrawer(devices)}
+                      ${c.detail_mode !== "popup" ? this._renderInlineDrawer(devices) : ""}
                       ${c.show_footer_strip !== false
                         ? this._renderFooterStrip(restrictions, metrics)
                         : ""}
@@ -6802,6 +6810,19 @@ class PassableScreenTimeCardEditor extends LitElement {
               <option value="tiles">Compact 2-Column Tiles (All Devices)</option>
               <option value="rows">Stacked Device Rows (All Devices)</option>
               <option value="rings">Circular Progress Rings (All Devices)</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Item Click Behavior</label>
+            <select
+              class="custom-select"
+              .value=${c.detail_mode || "expand"}
+              @change=${(ev) =>
+                this._updateConfig({ detail_mode: ev.target.value })}
+            >
+              <option value="expand">Expand Inline (Best for Phones)</option>
+              <option value="popup">Open Popup (Best for Wall Dashboards)</option>
             </select>
           </div>
 

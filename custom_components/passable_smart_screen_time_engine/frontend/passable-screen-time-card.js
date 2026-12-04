@@ -6,7 +6,7 @@
  * Version 2.0.0 - Passable Suite Summary Card + Inline Quick-Drawer + 4-Tab Command Center
  */
 
-const CARD_VERSION = "2.4.0";
+const CARD_VERSION = "2.4.1";
 const ENGINE_DOMAIN = "passable_smart_screen_time_engine";
 
 const LitElement = Object.getPrototypeOf(
@@ -1000,6 +1000,7 @@ class PassableScreenTimeCard extends LitElement {
       this._loadSchedDraft(deviceId, this._wsData.devices[deviceId]);
     }
     this._modalTab = tab;
+    this._modalOpenedAt = Date.now();
     this._modalOpen = true;
     this._lockBackgroundScroll();
     this.requestUpdate();
@@ -1339,12 +1340,18 @@ class PassableScreenTimeCard extends LitElement {
     }, 450);
   }
 
-  _handleRingPointerUp(did) {
+  _handleRingPointerUp() {
     clearTimeout(this._ringHoldTimer);
-    if (!this._ringHoldFired) {
-      this._toggleDrawer(did);
+  }
+
+  _handleRingClick(did, ev) {
+    if (this._ringHoldFired) {
+      this._ringHoldFired = false;
+      ev?.preventDefault();
+      ev?.stopPropagation();
+      return;
     }
-    this._ringHoldFired = false;
+    this._toggleDrawer(did, ev);
   }
 
   _handleRingPointerCancel() {
@@ -1914,9 +1921,10 @@ class PassableScreenTimeCard extends LitElement {
               type="button"
               class="ring-tile-btn ${isSelected ? "selected" : ""}"
               @pointerdown=${() => this._handleRingPointerDown(did)}
-              @pointerup=${() => this._handleRingPointerUp(did)}
+              @pointerup=${() => this._handleRingPointerUp()}
               @pointercancel=${() => this._handleRingPointerCancel()}
               @pointerleave=${() => this._handleRingPointerCancel()}
+              @click=${(ev) => this._handleRingClick(did, ev)}
               title="Tap: quick drawer • Hold: lock/unlock ${dev.name}"
             >
               <div class="ring-wrap">
@@ -4150,7 +4158,9 @@ class PassableScreenTimeCard extends LitElement {
       <div
         class="popup-overlay"
         @click=${(ev) => {
-          if (ev.target === ev.currentTarget) this._closeModal();
+          if (ev.target === ev.currentTarget && Date.now() - (this._modalOpenedAt || 0) >= 250) {
+            this._closeModal();
+          }
         }}
       >
         <div

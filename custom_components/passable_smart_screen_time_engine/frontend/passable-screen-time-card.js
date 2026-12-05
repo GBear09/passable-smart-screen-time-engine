@@ -6,7 +6,7 @@
  * Version 2.0.0 - Passable Suite Summary Card + Inline Quick-Drawer + 4-Tab Command Center
  */
 
-const CARD_VERSION = "2.4.1";
+const CARD_VERSION = "2.6.0";
 const ENGINE_DOMAIN = "passable_smart_screen_time_engine";
 
 const LitElement = Object.getPrototypeOf(
@@ -105,6 +105,7 @@ class PassableScreenTimeCard extends LitElement {
       subtitle: "Smart Screen Time & Lockout Hub",
       display_mode: "summary",
       layout: "compact",
+      tile_columns: "auto",
       detail_mode: "expand",
       show_header: false,
       show_summary_strip: false,
@@ -263,12 +264,21 @@ class PassableScreenTimeCard extends LitElement {
     }
     const displayMode = config.display_mode === "full" ? "full" : "summary";
     const defaultShowHeader = displayMode === "full";
-    const layout = ["compact", "strip", "active", "tiles", "rows", "rings"].includes(
-      config.layout
-    )
+    const layout = [
+      "compact",
+      "strip",
+      "dock",
+      "active",
+      "tiles",
+      "rows",
+      "rings",
+    ].includes(config.layout)
       ? config.layout
       : "tiles";
-    const defaultStrips = !["compact", "strip"].includes(layout);
+    const defaultStrips = !["compact", "strip", "dock"].includes(layout);
+    const rawCols = Number(config.tile_columns);
+    const tileColumns =
+      Number.isInteger(rawCols) && rawCols >= 1 && rawCols <= 6 ? rawCols : "auto";
     const hasAdminUsers =
       Array.isArray(config.admin_users) && config.admin_users.length > 0;
     const adminVisibility = [
@@ -292,6 +302,7 @@ class PassableScreenTimeCard extends LitElement {
           : "Smart Screen Time & Lockout Hub",
       display_mode: displayMode,
       layout,
+      tile_columns: tileColumns,
       detail_mode: config.detail_mode === "popup" ? "popup" : "expand",
       show_header:
         config.show_header !== undefined
@@ -326,7 +337,7 @@ class PassableScreenTimeCard extends LitElement {
     if (this.config?.display_mode === "full") return 8;
     const layout = this.config?.layout || "tiles";
     if (layout === "strip") return 1;
-    if (layout === "compact" || layout === "active") return 2;
+    if (layout === "compact" || layout === "active" || layout === "dock") return 2;
     if (layout === "rings") return 3;
     if (layout === "rows") return 5;
     return 4;
@@ -1804,27 +1815,32 @@ class PassableScreenTimeCard extends LitElement {
     };
   }
 
-  _renderDeviceTiles(devices) {
+  _renderDeviceTiles(devices, { compactMode = false } = {}) {
     const canControl = this._canUseControls();
     const entries = Object.entries(devices || {});
-    const isOdd = entries.length % 2 === 1;
+    const cfgCols = this.config?.tile_columns;
+    const isFixedCols = Number.isInteger(cfgCols) && cfgCols >= 1 && cfgCols <= 6;
+    const gridCols = isFixedCols
+      ? `repeat(${cfgCols}, minmax(0, 1fr))`
+      : `repeat(auto-fit, minmax(${compactMode ? 155 : 175}px, 1fr))`;
+    const canSpanLast = isFixedCols && cfgCols === 2 && entries.length % 2 === 1;
     return html`
-      <div class="device-tiles-grid">
+      <div class="device-tiles-grid" style="grid-template-columns:${gridCols};">
         ${entries.map(([did, dev], idx) => {
           const tone = this._getDeviceTone(dev);
           const isSelected = canControl && this._drawerMode === did;
-          const spanFull = isOdd && idx === entries.length - 1;
+          const spanFull = canSpanLast && idx === entries.length - 1;
           const subline = this._getDeviceSubline(dev);
           const hairline = this._getHairlineMetrics(dev);
           const timerMs = this._getTimerRemainingMs(dev);
           const rightBadge =
             timerMs > 0
               ? this._formatRemainingCompact(dev)
-              : dev.track_screen_time !== false
-                ? this._formatMins(dev.screen_time_today_minutes || 0)
-                : dev.locked
-                  ? "Off"
-                  : "On";
+              : dev.locked
+                ? "LOCK"
+                : dev.track_screen_time !== false
+                  ? this._formatMins(dev.screen_time_today_minutes || 0)
+                  : "ON";
 
           return html`
             <div
@@ -2041,13 +2057,104 @@ class PassableScreenTimeCard extends LitElement {
                     ></circle>
                   </svg>
                 `}
-                <span class="ring-val ${tone}">${centerVal}</span>
+                <ha-icon
+                  class="ring-icon ${tone}"
+                  icon="${this._getDeviceIcon(dev)}"
+                  style="--mdc-icon-size:18px;"
+                ></ha-icon>
               </div>
               <span class="ring-name">${dev.name}</span>
-              <span class="ring-sub ${tone}">${statusWord}</span>
+              <span class="ring-sub ${tone}">
+                ${dev.locked ? "Locked" : `${centerVal} · ${statusWord}`}
+              </span>
             </button>
           `;
         })}
+      </div>
+    `;
+  }
+
+  _renderWideDock(devices, metrics) {
+    const canControl = this._canUseControls();
+    const anyLocked =
+      metrics.lockedCount > 0 || metrics.activeRestrictions.length > 0;
+    const toneClass =
+      metrics.activeRestrictions.length > 0
+        ? "danger"
+        : metrics.lockedCount > 0
+          ? "locked"
+          : metrics.timerCount > 0
+            ? "timer"
+            : metrics.watchingCount > 0
+              ? "watching"
+              : "idle";
+
+    const pillLabel =
+      metrics.totalDevices === 0
+        ? "No Devices"
+        : anyLocked
+          ? `${metrics.lockedCount}/${metrics.totalDevices} Locked`
+          : `All ${metrics.totalDevices} Open`;
+
+    const subLabel = metrics.nextTimerDev
+      ? `⏱ ${this._formatRemainingCompact(metrics.nextTimerDev.dev)}`
+      : metrics.watchingCount > 0
+        ? `${metrics.watchingCount} Watching`
+        : metrics.totalMinutes > 0
+          ? `${this._formatMins(metrics.totalMinutes)} today`
+          : "All idle";
+
+    return html`
+      <div class="screen-time-dock">
+        <div
+          class="dock-summary ${toneClass} ${canControl ? "clickable" : "readonly"}"
+          @click=${canControl ? () => this._toggleDrawer("all") : null}
+          title="${canControl ? "Tap to expand all screens" : `${pillLabel} · ${subLabel}`}"
+        >
+          <div class="dock-summary-main">
+            <div class="dock-summary-top">
+              <span class="summary-status-dot ${toneClass}"></span>
+              <span class="dock-summary-pill ${toneClass}">${pillLabel}</span>
+            </div>
+            <div class="dock-summary-sub ${toneClass}">${subLabel}</div>
+          </div>
+
+          ${canControl
+            ? html`
+                <div class="dock-summary-actions" @click=${(ev) => ev.stopPropagation()}>
+                  ${metrics.totalDevices > 0
+                    ? html`
+                        <button
+                          type="button"
+                          class="device-lock-btn ${anyLocked ? "locked" : "unlocked"}"
+                          @click=${(ev) => this._setLockout("all", !anyLocked, {}, ev)}
+                          title="${anyLocked ? "Unlock all screens" : "Lock all screens"}"
+                        >
+                          <ha-icon
+                            icon="${anyLocked ? "mdi:lock" : "mdi:lock-open-variant"}"
+                            style="--mdc-icon-size:14px;"
+                          ></ha-icon>
+                        </button>
+                      `
+                    : ""}
+                  <button
+                    type="button"
+                    class="icon-circle-btn"
+                    @click=${(ev) => this._openModal("controls", null, ev)}
+                    title="Open Screen Time Command Center"
+                  >
+                    <ha-icon icon="mdi:tune-variant" style="--mdc-icon-size:15px;"></ha-icon>
+                  </button>
+                </div>
+              `
+            : ""}
+        </div>
+
+        <div class="dock-devices">
+          ${metrics.totalDevices > 0
+            ? this._renderDeviceTiles(devices, { compactMode: true })
+            : html`<div class="drawer-empty">No screen time devices configured.</div>`}
+        </div>
       </div>
     `;
   }
@@ -4578,7 +4685,18 @@ class PassableScreenTimeCard extends LitElement {
                         ? this._renderFooterStrip(restrictions, metrics)
                         : ""}
                     `
-                  : html`
+                  : layout === "dock"
+                    ? html`
+                        ${c.show_summary_strip === true
+                          ? this._renderSummaryStrip(devices, metrics)
+                          : ""}
+                        ${this._renderWideDock(devices, metrics)}
+                        ${c.detail_mode !== "popup" ? this._renderInlineDrawer(devices) : ""}
+                        ${c.show_footer_strip === true
+                          ? this._renderFooterStrip(restrictions, metrics)
+                          : ""}
+                      `
+                    : html`
                       ${c.show_summary_strip !== false
                         ? this._renderSummaryStrip(devices, metrics)
                         : ""}
@@ -4964,12 +5082,119 @@ class PassableScreenTimeCard extends LitElement {
       /* COMPACT DEVICE TILES / ROWS / RINGS */
       .device-tiles-grid {
         display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
         gap: 7px;
       }
       @container (max-width: 340px) {
         .device-tiles-grid {
-          grid-template-columns: 1fr;
+          grid-template-columns: 1fr !important;
+        }
+      }
+
+      /* WIDE INLINE DOCK LAYOUT */
+      .screen-time-dock {
+        display: flex;
+        align-items: stretch;
+        gap: 8px;
+      }
+      .dock-summary {
+        flex: 0 0 auto;
+        min-width: 148px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 9px 11px;
+        border-radius: var(--m3-radius-inner);
+        background: var(--m3-surface);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
+        transition: background var(--m3-effects-default), border-color var(--m3-effects-fast), transform var(--m3-spatial-fast);
+      }
+      .dock-summary.clickable {
+        cursor: pointer;
+      }
+      .dock-summary.clickable:hover {
+        background: color-mix(in srgb, var(--m3-surface) 92%, var(--m3-on-surface));
+      }
+      .dock-summary.clickable:active {
+        transform: scale(0.985);
+      }
+      .dock-summary.locked {
+        background: color-mix(in srgb, var(--m3-warn) 12%, var(--m3-surface));
+        border-color: color-mix(in srgb, var(--m3-warn) 36%, transparent);
+      }
+      .dock-summary.danger {
+        background: color-mix(in srgb, var(--m3-danger) 12%, var(--m3-surface));
+        border-color: color-mix(in srgb, var(--m3-danger) 38%, transparent);
+      }
+      .dock-summary.watching {
+        background: color-mix(in srgb, var(--m3-good) 12%, var(--m3-surface));
+        border-color: color-mix(in srgb, var(--m3-good) 36%, transparent);
+      }
+      .dock-summary.timer {
+        background: color-mix(in srgb, var(--m3-info) 12%, var(--m3-surface));
+        border-color: color-mix(in srgb, var(--m3-info) 36%, transparent);
+      }
+      .dock-summary-main {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        min-width: 0;
+      }
+      .dock-summary-top {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .dock-summary-pill {
+        font-size: 12.5px;
+        font-weight: 700;
+        color: var(--m3-on-surface);
+        white-space: nowrap;
+      }
+      .dock-summary-pill.locked {
+        color: var(--m3-warn);
+      }
+      .dock-summary-pill.danger {
+        color: var(--m3-danger);
+      }
+      .dock-summary-pill.watching {
+        color: var(--m3-good);
+      }
+      .dock-summary-pill.timer {
+        color: var(--m3-info);
+      }
+      .dock-summary-sub {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--m3-on-surface-variant);
+        white-space: nowrap;
+      }
+      .dock-summary-sub.watching {
+        color: var(--m3-good);
+      }
+      .dock-summary-sub.timer {
+        color: var(--m3-info);
+      }
+      .dock-summary-sub.danger {
+        color: var(--m3-danger);
+      }
+      .dock-summary-actions {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 0;
+      }
+      .dock-devices {
+        flex: 1;
+        min-width: 0;
+      }
+      @container (max-width: 680px) {
+        .screen-time-dock {
+          flex-direction: column;
+        }
+        .dock-summary {
+          min-width: 0;
         }
       }
       .screen-zone-card {
@@ -5156,6 +5381,15 @@ class PassableScreenTimeCard extends LitElement {
       }
       .tile-stat.watching {
         color: var(--m3-good);
+      }
+      .tile-stat.locked {
+        color: var(--m3-warn);
+      }
+      .tile-stat.danger {
+        color: var(--m3-danger);
+      }
+      .tile-stat.winddown {
+        color: var(--m3-tertiary);
       }
       .device-lock-btn {
         width: 34px;
@@ -5446,6 +5680,30 @@ class PassableScreenTimeCard extends LitElement {
         font-weight: 800;
         font-variant-numeric: tabular-nums;
         color: var(--m3-on-surface);
+      }
+      .ring-icon {
+        position: absolute;
+        color: var(--m3-on-surface-variant);
+      }
+      .ring-icon.locked,
+      .ring-sub.locked {
+        color: var(--m3-warn);
+      }
+      .ring-icon.danger,
+      .ring-sub.danger {
+        color: var(--m3-danger);
+      }
+      .ring-icon.watching,
+      .ring-sub.watching {
+        color: var(--m3-good);
+      }
+      .ring-icon.timer,
+      .ring-sub.timer {
+        color: var(--m3-info);
+      }
+      .ring-icon.winddown,
+      .ring-sub.winddown {
+        color: var(--m3-tertiary);
       }
       .ring-name {
         font-size: 12px;
@@ -6983,7 +7241,7 @@ class PassableScreenTimeCardEditor extends LitElement {
     if (!this.hass || !this.config) return html``;
     const c = this.config;
     const layout = c.layout || "tiles";
-    const defaultStrips = !["compact", "strip"].includes(layout);
+    const defaultStrips = !["compact", "strip", "dock"].includes(layout);
     const adminVis = ["everyone", "admins_only", "selected_users", "hidden"].includes(
       c.admin_visibility
     )
@@ -7033,7 +7291,7 @@ class PassableScreenTimeCardEditor extends LitElement {
               @change=${(ev) => {
                 const nextLayout = ev.target.value;
                 const next = { ...(this.config || {}), layout: nextLayout };
-                if (["compact", "strip"].includes(nextLayout)) {
+                if (["compact", "strip", "dock"].includes(nextLayout)) {
                   delete next.show_summary_strip;
                   delete next.show_footer_strip;
                 }
@@ -7048,13 +7306,40 @@ class PassableScreenTimeCardEditor extends LitElement {
               }}
             >
               <option value="compact">Consolidated Hero Card — 1 Summary Tile (Wall Panel Recommended)</option>
+              <option value="dock">Wide Inline Dock — Summary + Horizontal Tiles (1 Row)</option>
               <option value="strip">Minimal Single Bar — Ultra-Compact 1-Line Strip</option>
               <option value="active">Active Only — Hide Idle / Off Devices</option>
-              <option value="tiles">Compact 2-Column Tiles (All Devices)</option>
+              <option value="tiles">Horizontal Device Tiles (Auto-Fit / Custom Columns)</option>
               <option value="rows">Stacked Device Rows (All Devices)</option>
               <option value="rings">Circular Progress Rings (All Devices)</option>
             </select>
           </div>
+
+          ${["tiles", "dock", "active"].includes(layout)
+            ? html`
+                <div class="form-group">
+                  <label class="form-label">Tile Columns</label>
+                  <select
+                    class="custom-select"
+                    .value=${String(c.tile_columns ?? "auto")}
+                    @change=${(ev) => {
+                      const val = ev.target.value;
+                      this._updateConfig({
+                        tile_columns: val === "auto" ? "auto" : parseInt(val, 10),
+                      });
+                    }}
+                  >
+                    <option value="auto">Auto-Fit Width (Recommended)</option>
+                    <option value="1">1 Column</option>
+                    <option value="2">2 Columns</option>
+                    <option value="3">3 Columns</option>
+                    <option value="4">4 Columns</option>
+                    <option value="5">5 Columns</option>
+                    <option value="6">6 Columns</option>
+                  </select>
+                </div>
+              `
+            : ""}
 
           <div class="form-group">
             <label class="form-label">Item Click Behavior</label>

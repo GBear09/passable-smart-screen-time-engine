@@ -2,6 +2,15 @@
 
 All notable changes to **Passable Smart Screen Time Engine** will be documented in this file.
 
+## [2.6.0] - 2026-12-05
+
+### ✨ Added
+- **Wide Inline Dock Layout (`layout: "dock"`)**: Designed for wide, short wall-panel sections—folds the aggregate status (`1/5 Locked`, active timer, or `N Watching`) and optional quick controls into a compact leading tile on the same horizontal row as the device tiles, cutting vertical height and eliminating empty top-bar space in kiosk mode.
+- **Responsive Horizontal Device Tiles (`tile_columns`)**: Upgraded `tiles` (and `dock` / `active`) from a fixed 2-column grid to `auto-fit` horizontal columns by default, with a new `Tile Columns` selector (`Auto-Fit` or `1`–`6` columns) in the Visual Editor.
+
+### 🐛 Fixed
+- **Rings Layout Text Overflow**: Replaced the small text inside the `44×44px` SVG ring in `rings` layout with the device's category icon and moved the duration/status readout (`2h 26m · Open`) below the device name so longer durations no longer overflow the ring.
+
 ## [2.5.0] - 2026-12-05
 
 ### ✨ Added

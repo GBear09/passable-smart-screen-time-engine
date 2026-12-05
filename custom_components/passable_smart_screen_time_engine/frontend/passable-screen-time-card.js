@@ -112,6 +112,8 @@ class PassableScreenTimeCard extends LitElement {
       show_stats_button: true,
       default_expanded_drawer: "",
       require_pin: "auto",
+      admin_visibility: "everyone",
+      admin_users: [],
       hide_admin_setup: false,
     };
   }
@@ -267,6 +269,20 @@ class PassableScreenTimeCard extends LitElement {
       ? config.layout
       : "tiles";
     const defaultStrips = !["compact", "strip"].includes(layout);
+    const hasAdminUsers =
+      Array.isArray(config.admin_users) && config.admin_users.length > 0;
+    const adminVisibility = [
+      "everyone",
+      "admins_only",
+      "selected_users",
+      "hidden",
+    ].includes(config.admin_visibility)
+      ? config.admin_visibility
+      : config.hide_admin_setup === true
+        ? "hidden"
+        : hasAdminUsers
+          ? "selected_users"
+          : "everyone";
     this.config = {
       ...config,
       title: config.title !== undefined ? config.title : "Screen Time",
@@ -293,6 +309,8 @@ class PassableScreenTimeCard extends LitElement {
       default_expanded_drawer: config.default_expanded_drawer || "",
       require_pin:
         config.require_pin !== undefined ? config.require_pin : "auto",
+      admin_visibility: adminVisibility,
+      admin_users: Array.isArray(config.admin_users) ? config.admin_users : [],
       hide_admin_setup: config.hide_admin_setup === true,
     };
 
@@ -831,6 +849,7 @@ class PassableScreenTimeCard extends LitElement {
 
   async _setLockout(deviceId, locked, options = {}, ev = null) {
     if (ev) ev.stopPropagation();
+    if (!this._canUseControls()) return;
     const run = async () => {
       this._fireHaptic("medium");
       try {
@@ -963,6 +982,7 @@ class PassableScreenTimeCard extends LitElement {
 
   _toggleRestriction(entityId, ev = null) {
     if (ev) ev.stopPropagation();
+    if (!this._canUseControls()) return;
     if (!this.hass || !entityId) return;
     const isOn = this.hass.states?.[entityId]?.state === "on";
     const run = () => {
@@ -980,6 +1000,7 @@ class PassableScreenTimeCard extends LitElement {
   // =========================================================================
 
   _toggleDrawer(mode, ev = null) {
+    if (!this._canUseControls()) return;
     if (this.config?.detail_mode === "popup" && this.config?.display_mode !== "full") {
       this._openModal("controls", mode === "all" ? null : mode, ev);
       return;
@@ -991,6 +1012,7 @@ class PassableScreenTimeCard extends LitElement {
 
   _openModal(tab = "controls", deviceId = null, ev = null) {
     if (ev) ev.stopPropagation();
+    if (!this._canUseControls()) return;
     this._fireHaptic("light");
     clearTimeout(this._closeModalTimer);
     clearTimeout(this._swipeResetTimer);
@@ -1329,6 +1351,7 @@ class PassableScreenTimeCard extends LitElement {
   // =========================================================================
 
   _handleRingPointerDown(did) {
+    if (!this._canUseControls()) return;
     clearTimeout(this._ringHoldTimer);
     this._ringHoldFired = false;
     this._ringHoldTimer = setTimeout(() => {
@@ -1345,6 +1368,7 @@ class PassableScreenTimeCard extends LitElement {
   }
 
   _handleRingClick(did, ev) {
+    if (!this._canUseControls()) return;
     if (this._ringHoldFired) {
       this._ringHoldFired = false;
       ev?.preventDefault();
@@ -1568,11 +1592,32 @@ class PassableScreenTimeCard extends LitElement {
     this._touchLockedHorizontal = false;
   }
 
+  _canUseControls() {
+    if (!this.hass) return false;
+    const mode =
+      this.config?.admin_visibility ||
+      (this.config?.hide_admin_setup ? "hidden" : "everyone");
+    if (mode === "hidden") return false;
+    if (mode === "admins_only") return this.hass.user?.is_admin === true;
+    if (mode === "selected_users") {
+      const allowed = Array.isArray(this.config?.admin_users)
+        ? this.config.admin_users
+        : [];
+      const uid = this.hass.user?.id;
+      const uname = this.hass.user?.name;
+      return Boolean(
+        (uid && allowed.includes(uid)) || (uname && allowed.includes(uname))
+      );
+    }
+    return true;
+  }
+
   // =========================================================================
   // RENDERING: SUMMARY STRIP, DEVICE LAYOUTS, INLINE DRAWER & FOOTER
   // =========================================================================
 
   _renderSummaryStrip(devices, metrics) {
+    const canControl = this._canUseControls();
     const anyLocked = metrics.lockedCount > 0 || metrics.activeRestrictions.length > 0;
     const toneClass =
       metrics.activeRestrictions.length > 0
@@ -1596,27 +1641,43 @@ class PassableScreenTimeCard extends LitElement {
       <div class="screen-time-summary-strip ${toneClass}">
         <div class="summary-strip-left">
           <span class="summary-status-dot ${toneClass}"></span>
-          <button
-            type="button"
-            class="strip-active-pill ${this._drawerMode === "all" ? "drawer-open" : ""} ${toneClass}"
-            @click=${() => this._toggleDrawer("all")}
-            title="Tap to expand all screens"
-          >
-            ${pillLabel}
-          </button>
+          ${canControl
+            ? html`
+                <button
+                  type="button"
+                  class="strip-active-pill ${this._drawerMode === "all" ? "drawer-open" : ""} ${toneClass}"
+                  @click=${() => this._toggleDrawer("all")}
+                  title="Tap to expand all screens"
+                >
+                  ${pillLabel}
+                </button>
+              `
+            : html`<span class="strip-active-pill ${toneClass}">${pillLabel}</span>`}
 
           ${metrics.nextTimerDev
             ? html`
                 <span class="summary-sep">•</span>
-                <button
-                  type="button"
-                  class="zone-inline-chip clickable ${metrics.nextTimerDev.dev.timer_mode === "lock" ? "warning" : "info"}"
-                  @click=${() => this._toggleDrawer(metrics.nextTimerDev.did)}
-                  title="Active timer on ${metrics.nextTimerDev.dev.name}"
-                >
-                  <ha-icon icon="mdi:timer-outline" style="--mdc-icon-size:12px;"></ha-icon>
-                  <span>${this._formatRemainingCompact(metrics.nextTimerDev.dev)}</span>
-                </button>
+                ${canControl
+                  ? html`
+                      <button
+                        type="button"
+                        class="zone-inline-chip clickable ${metrics.nextTimerDev.dev.timer_mode === "lock" ? "warning" : "info"}"
+                        @click=${() => this._toggleDrawer(metrics.nextTimerDev.did)}
+                        title="Active timer on ${metrics.nextTimerDev.dev.name}"
+                      >
+                        <ha-icon icon="mdi:timer-outline" style="--mdc-icon-size:12px;"></ha-icon>
+                        <span>${this._formatRemainingCompact(metrics.nextTimerDev.dev)}</span>
+                      </button>
+                    `
+                  : html`
+                      <span
+                        class="zone-inline-chip ${metrics.nextTimerDev.dev.timer_mode === "lock" ? "warning" : "info"}"
+                        title="Active timer on ${metrics.nextTimerDev.dev.name}"
+                      >
+                        <ha-icon icon="mdi:timer-outline" style="--mdc-icon-size:12px;"></ha-icon>
+                        <span>${this._formatRemainingCompact(metrics.nextTimerDev.dev)}</span>
+                      </span>
+                    `}
               `
             : metrics.watchingCount > 0
               ? html`
@@ -1636,7 +1697,7 @@ class PassableScreenTimeCard extends LitElement {
         </div>
 
         <div class="summary-strip-right">
-          ${this._isPinSessionUnlocked()
+          ${canControl && this._isPinSessionUnlocked()
             ? html`
                 <button
                   type="button"
@@ -1649,21 +1710,28 @@ class PassableScreenTimeCard extends LitElement {
               `
             : ""}
 
-          ${metrics.activeRestrictions.slice(0, 1).map(
-            (r) => html`
-              <button
-                type="button"
-                class="zone-inline-chip danger clickable"
-                @click=${(ev) => this._toggleRestriction(r.entity, ev)}
-                title="${r.name} active — tap to toggle"
-              >
-                <ha-icon icon="${r.icon || "mdi:shield-alert-outline"}" style="--mdc-icon-size:12px;"></ha-icon>
-                <span>${r.name}</span>
-              </button>
-            `
+          ${metrics.activeRestrictions.slice(0, 1).map((r) =>
+            canControl
+              ? html`
+                  <button
+                    type="button"
+                    class="zone-inline-chip danger clickable"
+                    @click=${(ev) => this._toggleRestriction(r.entity, ev)}
+                    title="${r.name} active — tap to toggle"
+                  >
+                    <ha-icon icon="${r.icon || "mdi:shield-alert-outline"}" style="--mdc-icon-size:12px;"></ha-icon>
+                    <span>${r.name}</span>
+                  </button>
+                `
+              : html`
+                  <span class="zone-inline-chip danger" title="${r.name} active">
+                    <ha-icon icon="${r.icon || "mdi:shield-alert-outline"}" style="--mdc-icon-size:12px;"></ha-icon>
+                    <span>${r.name}</span>
+                  </span>
+                `
           )}
 
-          ${metrics.totalDevices > 0
+          ${canControl && metrics.totalDevices > 0
             ? html`
                 <button
                   type="button"
@@ -1680,7 +1748,7 @@ class PassableScreenTimeCard extends LitElement {
               `
             : ""}
 
-          ${this.config?.show_stats_button !== false
+          ${canControl && this.config?.show_stats_button !== false
             ? html`
                 <button
                   type="button"
@@ -1693,14 +1761,18 @@ class PassableScreenTimeCard extends LitElement {
               `
             : ""}
 
-          <button
-            type="button"
-            class="icon-circle-btn"
-            @click=${(ev) => this._openModal("controls", null, ev)}
-            title="Open Screen Time Command Center"
-          >
-            <ha-icon icon="mdi:tune-variant" style="--mdc-icon-size:15px;"></ha-icon>
-          </button>
+          ${canControl
+            ? html`
+                <button
+                  type="button"
+                  class="icon-circle-btn"
+                  @click=${(ev) => this._openModal("controls", null, ev)}
+                  title="Open Screen Time Command Center"
+                >
+                  <ha-icon icon="mdi:tune-variant" style="--mdc-icon-size:15px;"></ha-icon>
+                </button>
+              `
+            : ""}
         </div>
       </div>
     `;
@@ -1733,13 +1805,14 @@ class PassableScreenTimeCard extends LitElement {
   }
 
   _renderDeviceTiles(devices) {
+    const canControl = this._canUseControls();
     const entries = Object.entries(devices || {});
     const isOdd = entries.length % 2 === 1;
     return html`
       <div class="device-tiles-grid">
         ${entries.map(([did, dev], idx) => {
           const tone = this._getDeviceTone(dev);
-          const isSelected = this._drawerMode === did;
+          const isSelected = canControl && this._drawerMode === did;
           const spanFull = isOdd && idx === entries.length - 1;
           const subline = this._getDeviceSubline(dev);
           const hairline = this._getHairlineMetrics(dev);
@@ -1755,9 +1828,9 @@ class PassableScreenTimeCard extends LitElement {
 
           return html`
             <div
-              class="screen-zone-card tile ${tone} ${isSelected ? "selected" : ""} ${spanFull ? "span-2" : ""}"
-              @click=${() => this._toggleDrawer(did)}
-              title="Tap to expand quick controls for ${dev.name}"
+              class="screen-zone-card tile ${tone} ${isSelected ? "selected" : ""} ${spanFull ? "span-2" : ""} ${canControl ? "" : "readonly"}"
+              @click=${canControl ? () => this._toggleDrawer(did) : null}
+              title="${canControl ? `Tap to expand quick controls for ${dev.name}` : dev.name}"
             >
               <div class="tile-main">
                 <div class="tile-identity">
@@ -1787,17 +1860,21 @@ class PassableScreenTimeCard extends LitElement {
 
                 <div class="tile-controls">
                   <span class="tile-stat ${tone}">${rightBadge}</span>
-                  <button
-                    type="button"
-                    class="device-lock-btn ${dev.locked ? "locked" : "unlocked"}"
-                    @click=${(ev) => this._setLockout(did, !dev.locked, {}, ev)}
-                    title="${dev.locked ? `Unlock ${dev.name}` : `Lock ${dev.name}`}"
-                  >
-                    <ha-icon
-                      icon="${dev.locked ? "mdi:lock" : "mdi:lock-open-variant"}"
-                      style="--mdc-icon-size:14px;"
-                    ></ha-icon>
-                  </button>
+                  ${canControl
+                    ? html`
+                        <button
+                          type="button"
+                          class="device-lock-btn ${dev.locked ? "locked" : "unlocked"}"
+                          @click=${(ev) => this._setLockout(did, !dev.locked, {}, ev)}
+                          title="${dev.locked ? `Unlock ${dev.name}` : `Lock ${dev.name}`}"
+                        >
+                          <ha-icon
+                            icon="${dev.locked ? "mdi:lock" : "mdi:lock-open-variant"}"
+                            style="--mdc-icon-size:14px;"
+                          ></ha-icon>
+                        </button>
+                      `
+                    : ""}
                 </div>
               </div>
               <div class="tile-hairline">
@@ -1814,21 +1891,22 @@ class PassableScreenTimeCard extends LitElement {
   }
 
   _renderDeviceRows(devices) {
+    const canControl = this._canUseControls();
     const entries = Object.entries(devices || {});
     return html`
       <div class="device-rows-stack">
         ${entries.map(([did, dev]) => {
           const tone = this._getDeviceTone(dev);
-          const isSelected = this._drawerMode === did;
+          const isSelected = canControl && this._drawerMode === did;
           const subline = this._getDeviceSubline(dev);
           const hairline = this._getHairlineMetrics(dev);
           const timerMs = this._getTimerRemainingMs(dev);
 
           return html`
             <div
-              class="screen-zone-card row ${tone} ${isSelected ? "selected" : ""}"
-              @click=${() => this._toggleDrawer(did)}
-              title="Tap to expand quick controls for ${dev.name}"
+              class="screen-zone-card row ${tone} ${isSelected ? "selected" : ""} ${canControl ? "" : "readonly"}"
+              @click=${canControl ? () => this._toggleDrawer(did) : null}
+              title="${canControl ? `Tap to expand quick controls for ${dev.name}` : dev.name}"
             >
               <div class="row-left">
                 <div class="device-icon-wrap ${tone}">
@@ -1849,10 +1927,12 @@ class PassableScreenTimeCard extends LitElement {
                   </div>
                   <div class="row-sub">
                     <span>${subline}</span>
-                    <ha-icon
-                      icon="${isSelected ? "mdi:chevron-up" : "mdi:chevron-down"}"
-                      style="--mdc-icon-size:14px;"
-                    ></ha-icon>
+                    ${canControl
+                      ? html`<ha-icon
+                          icon="${isSelected ? "mdi:chevron-up" : "mdi:chevron-down"}"
+                          style="--mdc-icon-size:14px;"
+                        ></ha-icon>`
+                      : ""}
                   </div>
                 </div>
               </div>
@@ -1865,17 +1945,21 @@ class PassableScreenTimeCard extends LitElement {
                       ? "Locked"
                       : "Open"}
                 </span>
-                <button
-                  type="button"
-                  class="device-lock-btn ${dev.locked ? "locked" : "unlocked"}"
-                  @click=${(ev) => this._setLockout(did, !dev.locked, {}, ev)}
-                  title="${dev.locked ? `Unlock ${dev.name}` : `Lock ${dev.name}`}"
-                >
-                  <ha-icon
-                    icon="${dev.locked ? "mdi:lock" : "mdi:lock-open-variant"}"
-                    style="--mdc-icon-size:15px;"
-                  ></ha-icon>
-                </button>
+                ${canControl
+                  ? html`
+                      <button
+                        type="button"
+                        class="device-lock-btn ${dev.locked ? "locked" : "unlocked"}"
+                        @click=${(ev) => this._setLockout(did, !dev.locked, {}, ev)}
+                        title="${dev.locked ? `Unlock ${dev.name}` : `Lock ${dev.name}`}"
+                      >
+                        <ha-icon
+                          icon="${dev.locked ? "mdi:lock" : "mdi:lock-open-variant"}"
+                          style="--mdc-icon-size:15px;"
+                        ></ha-icon>
+                      </button>
+                    `
+                  : ""}
               </div>
               <div class="tile-hairline">
                 <div
@@ -1891,6 +1975,7 @@ class PassableScreenTimeCard extends LitElement {
   }
 
   _renderDeviceRings(devices) {
+    const canControl = this._canUseControls();
     const entries = Object.entries(devices || {});
     const r = 16;
     const c = 2 * Math.PI * r;
@@ -1903,7 +1988,7 @@ class PassableScreenTimeCard extends LitElement {
       >
         ${entries.map(([did, dev]) => {
           const tone = this._getDeviceTone(dev);
-          const isSelected = this._drawerMode === did;
+          const isSelected = canControl && this._drawerMode === did;
           const hairline = this._getHairlineMetrics(dev);
           const dash = (hairline.pct / 100) * c;
           const timerMs = this._getTimerRemainingMs(dev);
@@ -1915,17 +2000,22 @@ class PassableScreenTimeCard extends LitElement {
                 : dev.track_screen_time !== false
                   ? this._formatMins(dev.screen_time_today_minutes || 0)
                   : "ON";
+          const statusWord = dev.locked
+            ? "Locked"
+            : this._isTargetActive(dev)
+              ? "Active"
+              : "Open";
 
           return html`
             <button
               type="button"
-              class="ring-tile-btn ${isSelected ? "selected" : ""}"
-              @pointerdown=${() => this._handleRingPointerDown(did)}
-              @pointerup=${() => this._handleRingPointerUp()}
-              @pointercancel=${() => this._handleRingPointerCancel()}
-              @pointerleave=${() => this._handleRingPointerCancel()}
-              @click=${(ev) => this._handleRingClick(did, ev)}
-              title="Tap: quick drawer • Hold: lock/unlock ${dev.name}"
+              class="ring-tile-btn ${isSelected ? "selected" : ""} ${canControl ? "" : "readonly"}"
+              @pointerdown=${canControl ? () => this._handleRingPointerDown(did) : null}
+              @pointerup=${canControl ? () => this._handleRingPointerUp() : null}
+              @pointercancel=${canControl ? () => this._handleRingPointerCancel() : null}
+              @pointerleave=${canControl ? () => this._handleRingPointerCancel() : null}
+              @click=${canControl ? (ev) => this._handleRingClick(did, ev) : null}
+              title="${canControl ? `Tap: quick drawer • Hold: lock/unlock ${dev.name}` : `${dev.name} • ${statusWord}`}"
             >
               <div class="ring-wrap">
                 ${svg`
@@ -1954,9 +2044,7 @@ class PassableScreenTimeCard extends LitElement {
                 <span class="ring-val ${tone}">${centerVal}</span>
               </div>
               <span class="ring-name">${dev.name}</span>
-              <span class="ring-sub ${tone}">
-                ${dev.locked ? "Locked" : this._isTargetActive(dev) ? "Active" : "Open"}
-              </span>
+              <span class="ring-sub ${tone}">${statusWord}</span>
             </button>
           `;
         })}
@@ -1965,6 +2053,7 @@ class PassableScreenTimeCard extends LitElement {
   }
 
   _renderConsolidatedHero(devices, restrictions, metrics) {
+    const canControl = this._canUseControls();
     const entries = Object.entries(devices || {});
     const anyLocked = metrics.lockedCount > 0 || metrics.activeRestrictions.length > 0;
     const toneClass =
@@ -1993,17 +2082,24 @@ class PassableScreenTimeCard extends LitElement {
     let priorityChip = "";
     if (metrics.activeRestrictions.length > 0) {
       const r = metrics.activeRestrictions[0];
-      priorityChip = html`
-        <button
-          type="button"
-          class="zone-inline-chip danger clickable"
-          @click=${(ev) => this._toggleRestriction(r.entity, ev)}
-          title="${r.name} active — tap to toggle"
-        >
-          <ha-icon icon="${r.icon || "mdi:shield-alert-outline"}" style="--mdc-icon-size:12px;"></ha-icon>
-          <span>${r.name}</span>
-        </button>
-      `;
+      priorityChip = canControl
+        ? html`
+            <button
+              type="button"
+              class="zone-inline-chip danger clickable"
+              @click=${(ev) => this._toggleRestriction(r.entity, ev)}
+              title="${r.name} active — tap to toggle"
+            >
+              <ha-icon icon="${r.icon || "mdi:shield-alert-outline"}" style="--mdc-icon-size:12px;"></ha-icon>
+              <span>${r.name}</span>
+            </button>
+          `
+        : html`
+            <span class="zone-inline-chip danger" title="${r.name} active">
+              <ha-icon icon="${r.icon || "mdi:shield-alert-outline"}" style="--mdc-icon-size:12px;"></ha-icon>
+              <span>${r.name}</span>
+            </span>
+          `;
     } else if (metrics.nextTimerDev) {
       priorityChip = html`
         <span class="zone-inline-chip ${metrics.nextTimerDev.dev.timer_mode === "lock" ? "warning" : "info"}">
@@ -2092,9 +2188,9 @@ class PassableScreenTimeCard extends LitElement {
 
     return html`
       <div
-        class="screen-zone-card hero-summary ${toneClass} ${isDrawerOpen ? "selected" : ""}"
-        @click=${() => this._openModal("controls")}
-        title="Tap to open Screen Time Command Center"
+        class="screen-zone-card hero-summary ${toneClass} ${isDrawerOpen ? "selected" : ""} ${canControl ? "" : "readonly"}"
+        @click=${canControl ? () => this._openModal("controls") : null}
+        title="${canControl ? "Tap to open Screen Time Command Center" : (this.config?.title || "Screen Time")}"
       >
         <div class="hero-zone-header">
           <div class="hero-zone-identity">
@@ -2108,7 +2204,7 @@ class PassableScreenTimeCard extends LitElement {
               </div>
               <div class="hero-zone-subtitle">
                 <span class="sub-truncate">${statusText}</span>
-                ${metrics.totalDevices > 0
+                ${canControl && metrics.totalDevices > 0
                   ? html`
                       <span class="summary-sep">•</span>
                       <button
@@ -2135,7 +2231,7 @@ class PassableScreenTimeCard extends LitElement {
               <div class="hero-primary-sub">${rightSub}</div>
             </div>
 
-            ${this._isPinSessionUnlocked()
+            ${canControl && this._isPinSessionUnlocked()
               ? html`
                   <button
                     type="button"
@@ -2148,7 +2244,7 @@ class PassableScreenTimeCard extends LitElement {
                 `
               : ""}
 
-            ${metrics.totalDevices > 0
+            ${canControl && metrics.totalDevices > 0
               ? html`
                   <button
                     type="button"
@@ -2164,14 +2260,18 @@ class PassableScreenTimeCard extends LitElement {
                 `
               : ""}
 
-            <button
-              type="button"
-              class="icon-circle-btn"
-              @click=${(ev) => this._openModal("controls", null, ev)}
-              title="Open Screen Time Command Center"
-            >
-              <ha-icon icon="mdi:tune-variant" style="--mdc-icon-size:15px;"></ha-icon>
-            </button>
+            ${canControl
+              ? html`
+                  <button
+                    type="button"
+                    class="icon-circle-btn"
+                    @click=${(ev) => this._openModal("controls", null, ev)}
+                    title="Open Screen Time Command Center"
+                  >
+                    <ha-icon icon="mdi:tune-variant" style="--mdc-icon-size:15px;"></ha-icon>
+                  </button>
+                `
+              : ""}
           </div>
         </div>
 
@@ -2186,6 +2286,7 @@ class PassableScreenTimeCard extends LitElement {
   }
 
   _renderMinimalStripCard(devices, metrics) {
+    const canControl = this._canUseControls();
     const anyLocked = metrics.lockedCount > 0 || metrics.activeRestrictions.length > 0;
     const toneClass =
       metrics.activeRestrictions.length > 0
@@ -2198,7 +2299,7 @@ class PassableScreenTimeCard extends LitElement {
               ? "watching"
               : "idle";
 
-    const isDrawerOpen = this._drawerMode !== null;
+    const isDrawerOpen = canControl && this._drawerMode !== null;
     const pillLabel =
       metrics.totalDevices === 0
         ? "No Devices"
@@ -2213,26 +2314,39 @@ class PassableScreenTimeCard extends LitElement {
           ${this.config?.title
             ? html`<span class="strip-brand-title">${this.config.title}</span>`
             : ""}
-          <button
-            type="button"
-            class="strip-active-pill ${isDrawerOpen ? "drawer-open" : ""} ${toneClass}"
-            @click=${() => this._toggleDrawer("all")}
-            title="${isDrawerOpen ? "Collapse screens" : "Tap to expand screens"}"
-          >
-            ${pillLabel} ${isDrawerOpen ? "▴" : "▾"}
-          </button>
+          ${canControl
+            ? html`
+                <button
+                  type="button"
+                  class="strip-active-pill ${isDrawerOpen ? "drawer-open" : ""} ${toneClass}"
+                  @click=${() => this._toggleDrawer("all")}
+                  title="${isDrawerOpen ? "Collapse screens" : "Tap to expand screens"}"
+                >
+                  ${pillLabel} ${isDrawerOpen ? "▴" : "▾"}
+                </button>
+              `
+            : html`<span class="strip-active-pill ${toneClass}">${pillLabel}</span>`}
 
           ${metrics.nextTimerDev
             ? html`
                 <span class="summary-sep">•</span>
-                <button
-                  type="button"
-                  class="zone-inline-chip clickable ${metrics.nextTimerDev.dev.timer_mode === "lock" ? "warning" : "info"}"
-                  @click=${() => this._toggleDrawer(metrics.nextTimerDev.did)}
-                >
-                  <ha-icon icon="mdi:timer-outline" style="--mdc-icon-size:12px;"></ha-icon>
-                  <span>${this._formatRemainingCompact(metrics.nextTimerDev.dev)}</span>
-                </button>
+                ${canControl
+                  ? html`
+                      <button
+                        type="button"
+                        class="zone-inline-chip clickable ${metrics.nextTimerDev.dev.timer_mode === "lock" ? "warning" : "info"}"
+                        @click=${() => this._toggleDrawer(metrics.nextTimerDev.did)}
+                      >
+                        <ha-icon icon="mdi:timer-outline" style="--mdc-icon-size:12px;"></ha-icon>
+                        <span>${this._formatRemainingCompact(metrics.nextTimerDev.dev)}</span>
+                      </button>
+                    `
+                  : html`
+                      <span class="zone-inline-chip ${metrics.nextTimerDev.dev.timer_mode === "lock" ? "warning" : "info"}">
+                        <ha-icon icon="mdi:timer-outline" style="--mdc-icon-size:12px;"></ha-icon>
+                        <span>${this._formatRemainingCompact(metrics.nextTimerDev.dev)}</span>
+                      </span>
+                    `}
               `
             : metrics.watchingCount > 0
               ? html`
@@ -2248,7 +2362,7 @@ class PassableScreenTimeCard extends LitElement {
         </div>
 
         <div class="summary-strip-right">
-          ${this._isPinSessionUnlocked()
+          ${canControl && this._isPinSessionUnlocked()
             ? html`
                 <button
                   type="button"
@@ -2261,19 +2375,25 @@ class PassableScreenTimeCard extends LitElement {
               `
             : ""}
 
-          ${metrics.activeRestrictions.slice(0, 1).map(
-            (r) => html`
-              <button
-                type="button"
-                class="zone-inline-chip danger clickable"
-                @click=${(ev) => this._toggleRestriction(r.entity, ev)}
-              >
-                <span>${r.name}</span>
-              </button>
-            `
+          ${metrics.activeRestrictions.slice(0, 1).map((r) =>
+            canControl
+              ? html`
+                  <button
+                    type="button"
+                    class="zone-inline-chip danger clickable"
+                    @click=${(ev) => this._toggleRestriction(r.entity, ev)}
+                  >
+                    <span>${r.name}</span>
+                  </button>
+                `
+              : html`
+                  <span class="zone-inline-chip danger">
+                    <span>${r.name}</span>
+                  </span>
+                `
           )}
 
-          ${metrics.totalDevices > 0
+          ${canControl && metrics.totalDevices > 0
             ? html`
                 <button
                   type="button"
@@ -2290,7 +2410,7 @@ class PassableScreenTimeCard extends LitElement {
               `
             : ""}
 
-          ${this.config?.show_stats_button !== false
+          ${canControl && this.config?.show_stats_button !== false
             ? html`
                 <button
                   type="button"
@@ -2303,20 +2423,25 @@ class PassableScreenTimeCard extends LitElement {
               `
             : ""}
 
-          <button
-            type="button"
-            class="icon-circle-btn"
-            @click=${(ev) => this._openModal("controls", null, ev)}
-            title="Open Screen Time Command Center"
-          >
-            <ha-icon icon="mdi:tune-variant" style="--mdc-icon-size:15px;"></ha-icon>
-          </button>
+          ${canControl
+            ? html`
+                <button
+                  type="button"
+                  class="icon-circle-btn"
+                  @click=${(ev) => this._openModal("controls", null, ev)}
+                  title="Open Screen Time Command Center"
+                >
+                  <ha-icon icon="mdi:tune-variant" style="--mdc-icon-size:15px;"></ha-icon>
+                </button>
+              `
+            : ""}
         </div>
       </div>
     `;
   }
 
   _renderActiveOnlyDevices(devices, metrics) {
+    const canControl = this._canUseControls();
     const activeEntries = Object.entries(devices || {}).filter(
       ([, d]) => this._isTargetActive(d) || this._getTimerRemainingMs(d) > 0
     );
@@ -2324,22 +2449,28 @@ class PassableScreenTimeCard extends LitElement {
       return this._renderDeviceTiles(Object.fromEntries(activeEntries));
     }
     if (this.config?.show_summary_strip === false) {
-      return html`
-        <div
-          class="active-idle-row"
-          @click=${() => this._toggleDrawer("all")}
-          title="Tap to expand all screens"
-        >
-          <span>All ${metrics.totalDevices} screens idle — tap to expand</span>
-          <ha-icon icon="mdi:chevron-down" style="--mdc-icon-size:15px;"></ha-icon>
-        </div>
-      `;
+      return canControl
+        ? html`
+            <div
+              class="active-idle-row"
+              @click=${() => this._toggleDrawer("all")}
+              title="Tap to expand all screens"
+            >
+              <span>All ${metrics.totalDevices} screens idle — tap to expand</span>
+              <ha-icon icon="mdi:chevron-down" style="--mdc-icon-size:15px;"></ha-icon>
+            </div>
+          `
+        : html`
+            <div class="active-idle-row readonly">
+              <span>All ${metrics.totalDevices} screens idle</span>
+            </div>
+          `;
     }
     return "";
   }
 
   _renderInlineDrawer(devices) {
-    if (this.config?.detail_mode === "popup" || !this._drawerMode) return "";
+    if (!this._canUseControls() || this.config?.detail_mode === "popup" || !this._drawerMode) return "";
 
     if (this._drawerMode === "all") {
       const entries = Object.entries(devices || {}).filter(([, d]) => {
@@ -2655,48 +2786,73 @@ class PassableScreenTimeCard extends LitElement {
 
   _renderFooterStrip(restrictions, metrics) {
     if (this.config?.show_footer_strip === false) return "";
+    const canControl = this._canUseControls();
     return html`
       <div class="engine-footer-strip">
         <div class="footer-chips">
           ${(restrictions || []).map((r) => {
             const isOn = this.hass?.states?.[r.entity]?.state === "on" || r.is_active;
-            return html`
-              <button
-                type="button"
-                class="footer-chip ${isOn ? "danger" : ""}"
-                @click=${(ev) => this._toggleRestriction(r.entity, ev)}
-                title="Toggle household restriction: ${r.name}"
-              >
-                <ha-icon icon="${r.icon || "mdi:shield-alert-outline"}" style="--mdc-icon-size:13px;"></ha-icon>
-                <span>${r.name}</span>
-              </button>
-            `;
+            return canControl
+              ? html`
+                  <button
+                    type="button"
+                    class="footer-chip ${isOn ? "danger" : ""}"
+                    @click=${(ev) => this._toggleRestriction(r.entity, ev)}
+                    title="Toggle household restriction: ${r.name}"
+                  >
+                    <ha-icon icon="${r.icon || "mdi:shield-alert-outline"}" style="--mdc-icon-size:13px;"></ha-icon>
+                    <span>${r.name}</span>
+                  </button>
+                `
+              : html`
+                  <span class="footer-chip readonly ${isOn ? "danger" : ""}">
+                    <ha-icon icon="${r.icon || "mdi:shield-alert-outline"}" style="--mdc-icon-size:13px;"></ha-icon>
+                    <span>${r.name}</span>
+                  </span>
+                `;
           })}
-          <button
-            type="button"
-            class="footer-chip ${metrics.scheduleEnabledCount > 0 ? "sky" : ""}"
-            @click=${(ev) => this._openModal("schedules", null, ev)}
-          >
-            <ha-icon icon="mdi:calendar-clock" style="--mdc-icon-size:13px;"></ha-icon>
-            <span>Schedules · ${metrics.scheduleEnabledCount}/${metrics.totalDevices}</span>
-          </button>
-          <button
-            type="button"
-            class="footer-chip ${metrics.timerCount > 0 ? "amber" : ""}"
-            @click=${(ev) => this._openModal("timers", null, ev)}
-          >
-            <ha-icon icon="mdi:timer-sand" style="--mdc-icon-size:13px;"></ha-icon>
-            <span>Timers${metrics.timerCount > 0 ? ` · ${metrics.timerCount}` : ""}</span>
-          </button>
+          ${canControl
+            ? html`
+                <button
+                  type="button"
+                  class="footer-chip ${metrics.scheduleEnabledCount > 0 ? "sky" : ""}"
+                  @click=${(ev) => this._openModal("schedules", null, ev)}
+                >
+                  <ha-icon icon="mdi:calendar-clock" style="--mdc-icon-size:13px;"></ha-icon>
+                  <span>Schedules · ${metrics.scheduleEnabledCount}/${metrics.totalDevices}</span>
+                </button>
+                <button
+                  type="button"
+                  class="footer-chip ${metrics.timerCount > 0 ? "amber" : ""}"
+                  @click=${(ev) => this._openModal("timers", null, ev)}
+                >
+                  <ha-icon icon="mdi:timer-sand" style="--mdc-icon-size:13px;"></ha-icon>
+                  <span>Timers${metrics.timerCount > 0 ? ` · ${metrics.timerCount}` : ""}</span>
+                </button>
+              `
+            : html`
+                <span class="footer-chip readonly ${metrics.scheduleEnabledCount > 0 ? "sky" : ""}">
+                  <ha-icon icon="mdi:calendar-clock" style="--mdc-icon-size:13px;"></ha-icon>
+                  <span>Schedules · ${metrics.scheduleEnabledCount}/${metrics.totalDevices}</span>
+                </span>
+                <span class="footer-chip readonly ${metrics.timerCount > 0 ? "amber" : ""}">
+                  <ha-icon icon="mdi:timer-sand" style="--mdc-icon-size:13px;"></ha-icon>
+                  <span>Timers${metrics.timerCount > 0 ? ` · ${metrics.timerCount}` : ""}</span>
+                </span>
+              `}
         </div>
 
-        <button
-          type="button"
-          class="footer-command-link"
-          @click=${(ev) => this._openModal("controls", null, ev)}
-        >
-          Command Center →
-        </button>
+        ${canControl
+          ? html`
+              <button
+                type="button"
+                class="footer-command-link"
+                @click=${(ev) => this._openModal("controls", null, ev)}
+              >
+                Command Center →
+              </button>
+            `
+          : ""}
       </div>
     `;
   }
@@ -4440,7 +4596,7 @@ class PassableScreenTimeCard extends LitElement {
                           : html`
                               <div class="drawer-empty">
                                 No screen time devices configured.
-                                ${!c.hide_admin_setup
+                                ${!c.hide_admin_setup && this._canUseControls()
                                   ? html`<button
                                       type="button"
                                       class="inline-link-btn"
@@ -5251,6 +5407,21 @@ class PassableScreenTimeCard extends LitElement {
       }
       .ring-tile-btn:active {
         transform: scale(0.95);
+      }
+      .ring-tile-btn.readonly,
+      .screen-zone-card.readonly,
+      .active-idle-row.readonly,
+      .footer-chip.readonly {
+        cursor: default;
+      }
+      .ring-tile-btn.readonly:hover,
+      .screen-zone-card.readonly:hover {
+        background: transparent;
+        border-color: transparent;
+      }
+      .ring-tile-btn.readonly:active,
+      .screen-zone-card.readonly:active {
+        transform: none;
       }
       .ring-tile-btn.selected {
         background: var(--m3-surface-high);
@@ -6737,7 +6908,50 @@ class PassableScreenTimeCardEditor extends LitElement {
     return {
       hass: { attribute: false },
       config: { state: true },
+      _users: { state: true },
     };
+  }
+
+  constructor() {
+    super();
+    this._users = [];
+    this._usersLoaded = false;
+  }
+
+  updated(changedProps) {
+    super.updated && super.updated(changedProps);
+    if (changedProps.has("hass") && this.hass && !this._usersLoaded) {
+      this._fetchUsers();
+    }
+  }
+
+  async _fetchUsers() {
+    if (!this.hass || this._usersLoaded) return;
+    this._usersLoaded = true;
+    try {
+      const users = await this.hass.connection.sendMessagePromise({
+        type: "config/auth/list",
+      });
+      if (Array.isArray(users)) {
+        this._users = users
+          .filter((u) => !u.system_generated && u.is_active !== false)
+          .map((u) => ({
+            id: u.id,
+            name: u.name || u.id,
+            is_admin: Boolean(u.is_admin),
+          }));
+      }
+    } catch (_err) {
+      if (this.hass.user?.id) {
+        this._users = [
+          {
+            id: this.hass.user.id,
+            name: this.hass.user.name || "Current User",
+            is_admin: Boolean(this.hass.user.is_admin),
+          },
+        ];
+      }
+    }
   }
 
   setConfig(config) {
@@ -6756,11 +6970,30 @@ class PassableScreenTimeCardEditor extends LitElement {
     );
   }
 
+  _toggleAdminUser(userId, enabled) {
+    const current = new Set(
+      Array.isArray(this.config?.admin_users) ? this.config.admin_users : []
+    );
+    if (enabled) current.add(userId);
+    else current.delete(userId);
+    this._updateConfig({ admin_users: Array.from(current) });
+  }
+
   render() {
     if (!this.hass || !this.config) return html``;
     const c = this.config;
     const layout = c.layout || "tiles";
     const defaultStrips = !["compact", "strip"].includes(layout);
+    const adminVis = ["everyone", "admins_only", "selected_users", "hidden"].includes(
+      c.admin_visibility
+    )
+      ? c.admin_visibility
+      : c.hide_admin_setup
+        ? "hidden"
+        : Array.isArray(c.admin_users) && c.admin_users.length > 0
+          ? "selected_users"
+          : "everyone";
+    const selectedUsers = Array.isArray(c.admin_users) ? c.admin_users : [];
 
     return html`
       <div class="editor-container">
@@ -6905,14 +7138,52 @@ class PassableScreenTimeCardEditor extends LitElement {
             </select>
           </div>
 
-          <div class="switch-row">
-            <label class="form-label">Hide Admin Setup Tab (Wall Panel Kiosk)</label>
-            <ha-switch
-              .checked=${c.hide_admin_setup === true}
-              @change=${(ev) =>
-                this._updateConfig({ hide_admin_setup: ev.target.checked })}
-            ></ha-switch>
+          <div class="form-group">
+            <label class="form-label">Controls & Command Center Visibility</label>
+            <select
+              class="custom-select"
+              .value=${adminVis}
+              @change=${(ev) => {
+                const val = ev.target.value;
+                this._updateConfig({
+                  admin_visibility: val,
+                  hide_admin_setup: val === "hidden",
+                });
+              }}
+            >
+              <option value="everyone" ?selected=${adminVis === "everyone"}>Everyone</option>
+              <option value="admins_only" ?selected=${adminVis === "admins_only"}>Home Assistant Admins Only</option>
+              <option value="selected_users" ?selected=${adminVis === "selected_users"}>Selected Users Only</option>
+              <option value="hidden" ?selected=${adminVis === "hidden"}>Hidden (Always Kiosk)</option>
+            </select>
           </div>
+
+          ${adminVis === "selected_users"
+            ? html`
+                <div class="users-checklist">
+                  <div class="users-help">
+                    Select users who can view controls & Command Center (other users see display-only lock status):
+                  </div>
+                  ${this._users.length === 0
+                    ? html`<div class="users-help">No active users loaded.</div>`
+                    : this._users.map(
+                        (u) => html`
+                          <div class="user-check-row">
+                            <div class="user-check-info">
+                              <ha-icon icon="mdi:account-circle-outline" style="--mdc-icon-size:18px;"></ha-icon>
+                              <span>${u.name}</span>
+                              ${u.is_admin ? html`<span class="user-role-tag">Admin</span>` : ""}
+                            </div>
+                            <ha-switch
+                              .checked=${selectedUsers.includes(u.id) || selectedUsers.includes(u.name)}
+                              @change=${(ev) => this._toggleAdminUser(u.id, ev.target.checked)}
+                            ></ha-switch>
+                          </div>
+                        `
+                      )}
+                </div>
+              `
+            : ""}
         </div>
       </div>
     `;
@@ -6980,6 +7251,40 @@ class PassableScreenTimeCardEditor extends LitElement {
         border-color: var(--md-sys-color-primary, var(--primary-color));
         border-width: 2px;
         padding: 9px 13px;
+      }
+      .users-checklist {
+        border-top: 1px solid var(--md-sys-color-outline-variant, var(--divider-color, rgba(128, 128, 128, 0.2)));
+        padding-top: 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .users-help {
+        font-size: 12px;
+        color: var(--md-sys-color-on-surface-variant, var(--secondary-text-color));
+      }
+      .user-check-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 4px 2px;
+      }
+      .user-check-info {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--md-sys-color-on-surface, var(--primary-text-color));
+      }
+      .user-role-tag {
+        font-size: 10.5px;
+        font-weight: 700;
+        padding: 2px 8px;
+        border-radius: var(--md-sys-shape-corner-full, 9999px);
+        background: var(--md-sys-color-primary-container, color-mix(in srgb, var(--primary-color, #0284c7) 16%, transparent));
+        color: var(--md-sys-color-on-primary-container, var(--primary-color, #0284c7));
       }
     `;
   }

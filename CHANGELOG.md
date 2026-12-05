@@ -2,6 +2,12 @@
 
 All notable changes to **Passable Smart Screen Time Engine** will be documented in this file.
 
+## [2.5.0] - 2026-12-05
+
+### ✨ Added
+- **Controls & Command Center Visibility (`admin_visibility` & `admin_users`)**: Added a Wall Panel & Access Control dropdown to the card's Visual Editor (`Everyone`, `Home Assistant Admins Only`, `Selected Users Only`, `Hidden (Always Kiosk)`) with a per-user toggle checklist when `Selected Users Only` is chosen.
+- **Display-Only Kiosk Mode**: When the current user does not have control access, all device layouts (`rings`, `tiles`, `rows`, `compact`, `strip`, `active`) and summary/footer strips switch to a clean, read-only status view — displaying live lock states, active timers, and screen time totals while hiding and disabling all lockout toggles, quick drawers, restriction buttons, and Command Center popups.
+
 ## [2.2.0] - 2026-12-01
 
 ### ✨ Material 3 Expressive (M3E) Design Overhaul

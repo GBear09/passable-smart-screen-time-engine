@@ -24,6 +24,7 @@ from .const import (
     SIGNAL_ENGINE_UPDATED,
     SIGNAL_STORAGE_UPDATED,
     TIMER_MODE_UNLOCK,
+    VALID_PRESENCE_FILTERS,
     VALID_TIMER_MODES,
     VERSION,
 )
@@ -58,6 +59,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_save_global_restrictions)
     websocket_api.async_register_command(hass, ws_verify_pin)
     websocket_api.async_register_command(hass, ws_save_security_settings)
+    websocket_api.async_register_command(hass, ws_save_notification_settings)
     websocket_api.async_register_command(hass, ws_reconcile_screen_time)
     websocket_api.async_register_command(hass, ws_import_legacy_helpers)
     websocket_api.async_register_command(hass, ws_delete_device)
@@ -107,6 +109,7 @@ def _build_candidates(
     device_candidates: list[dict[str, Any]] = []
     restriction_candidates: list[dict[str, Any]] = []
     sensor_candidates: list[dict[str, Any]] = []
+    user_candidates: list[dict[str, Any]] = []
 
     for state_obj in hass.states.async_all():
         eid = state_obj.entity_id
@@ -165,6 +168,17 @@ def _build_candidates(
                     "icon": icon or "mdi:timer-outline",
                 }
             )
+        elif domain == "person":
+            user_candidates.append(
+                {
+                    "id": eid,
+                    "person_entity": eid,
+                    "slug": eid.split(".", 1)[-1],
+                    "name": fname,
+                    "user_id": state_obj.attributes.get("user_id"),
+                    "state": state_obj.state,
+                }
+            )
 
     device_candidates.sort(
         key=lambda c: (
@@ -176,11 +190,13 @@ def _build_candidates(
     )
     restriction_candidates.sort(key=lambda c: c["name"].lower())
     sensor_candidates.sort(key=lambda c: c["name"].lower())
+    user_candidates.sort(key=lambda c: c["name"].lower())
 
     return {
         "devices": device_candidates,
         "restrictions": restriction_candidates,
         "screen_time_sensors": sensor_candidates,
+        "users": user_candidates,
     }
 
 
@@ -236,6 +252,7 @@ def build_engine_snapshot(
         "devices": devices_out,
         "global_restrictions": restrictions_out,
         "security": engine.storage.get_public_security_settings(),
+        "notifications": engine.storage.get_notification_settings(),
         "candidates": _build_candidates(hass, engine),
     }
 
@@ -435,6 +452,7 @@ async def ws_add_device(
         vol.Optional("daily_limit_enabled"): bool,
         vol.Optional("track_screen_time"): bool,
         vol.Optional("screen_time_entity"): vol.Any(str, None),
+        vol.Optional("notify_on_lockout_attempt"): bool,
     }
 )
 @websocket_api.async_response
@@ -470,6 +488,7 @@ async def ws_save_device(
         "daily_limit_enabled",
         "track_screen_time",
         "screen_time_entity",
+        "notify_on_lockout_attempt",
     ]:
         if key in msg:
             updates[key] = msg[key]
@@ -838,6 +857,43 @@ async def ws_save_security_settings(
     )
     async_dispatcher_send(hass, SIGNAL_ENGINE_UPDATED)
     connection.send_result(msg["id"], {"success": True, "security": updated})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/save_notification_settings",
+        vol.Optional("enabled"): bool,
+        vol.Optional("notify_users"): [str],
+        vol.Optional("presence_filter"): vol.In(VALID_PRESENCE_FILTERS),
+        vol.Optional("cooldown_seconds"): vol.All(
+            vol.Coerce(int), vol.Range(min=0, max=3600)
+        ),
+        vol.Optional("dashboard_mirror"): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_save_notification_settings(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Save lockout-attempt notification settings."""
+    engine = _get_engine(hass)
+    if not engine:
+        connection.send_error(
+            msg["id"], "not_found", "Passable Screen Time Engine is not loaded."
+        )
+        return
+
+    updated = await engine.storage.async_update_notification_settings(
+        enabled=msg.get("enabled"),
+        notify_users=msg.get("notify_users"),
+        presence_filter=msg.get("presence_filter"),
+        cooldown_seconds=msg.get("cooldown_seconds"),
+        dashboard_mirror=msg.get("dashboard_mirror"),
+    )
+    async_dispatcher_send(hass, SIGNAL_ENGINE_UPDATED)
+    connection.send_result(msg["id"], {"success": True, "notifications": updated})
 
 
 @websocket_api.websocket_command(

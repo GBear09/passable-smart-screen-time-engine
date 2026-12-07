@@ -6,7 +6,7 @@
  * Version 2.0.0 - Passable Suite Summary Card + Inline Quick-Drawer + 4-Tab Command Center
  */
 
-const CARD_VERSION = "2.6.0";
+const CARD_VERSION = "2.7.0";
 const ENGINE_DOMAIN = "passable_smart_screen_time_engine";
 
 const LitElement = Object.getPrototypeOf(
@@ -158,6 +158,11 @@ class PassableScreenTimeCard extends LitElement {
       _secReqUnlock: { state: true },
       _secReqTimers: { state: true },
       _secReqSettings: { state: true },
+      _notifEnabled: { state: true },
+      _notifUsers: { state: true },
+      _notifPresenceFilter: { state: true },
+      _notifCooldownSeconds: { state: true },
+      _notifDashboardMirror: { state: true },
       _pinModalOpen: { state: true },
       _pinInput: { state: true },
       _pinError: { state: true },
@@ -214,6 +219,13 @@ class PassableScreenTimeCard extends LitElement {
     this._secReqTimers = true;
     this._secReqSettings = true;
     this._secSynced = false;
+
+    this._notifEnabled = false;
+    this._notifUsers = [];
+    this._notifPresenceFilter = "all";
+    this._notifCooldownSeconds = 120;
+    this._notifDashboardMirror = false;
+    this._notifSynced = false;
 
     this._pinModalOpen = false;
     this._pinInput = "";
@@ -502,6 +514,19 @@ class PassableScreenTimeCard extends LitElement {
       this._secReqTimers = snapshot.security.require_pin_for_timers !== false;
       this._secReqSettings = snapshot.security.require_pin_for_settings !== false;
       this._secSynced = true;
+    }
+    if (!this._notifSynced && snapshot?.notifications) {
+      this._notifEnabled = Boolean(snapshot.notifications.enabled);
+      this._notifUsers = Array.isArray(snapshot.notifications.notify_users)
+        ? [...snapshot.notifications.notify_users]
+        : [];
+      this._notifPresenceFilter = snapshot.notifications.presence_filter || "all";
+      this._notifCooldownSeconds =
+        snapshot.notifications.cooldown_seconds !== undefined
+          ? Number(snapshot.notifications.cooldown_seconds)
+          : 120;
+      this._notifDashboardMirror = Boolean(snapshot.notifications.dashboard_mirror);
+      this._notifSynced = true;
     }
 
     this._syncCountdownTimer();
@@ -1327,6 +1352,43 @@ class PassableScreenTimeCard extends LitElement {
         this._showToast("Parental PIN settings saved");
       } catch (err) {
         this._showToast(err?.message || "Failed to save PIN settings");
+      }
+    });
+  }
+
+  _toggleNotifUser(personId, enabled) {
+    const current = new Set(Array.isArray(this._notifUsers) ? this._notifUsers : []);
+    if (enabled) current.add(personId);
+    else current.delete(personId);
+    this._notifUsers = Array.from(current);
+  }
+
+  async _saveNotificationSettings() {
+    return this._runProtectedAction("settings", async () => {
+      try {
+        const res = await this.hass.callWS({
+          type: `${ENGINE_DOMAIN}/save_notification_settings`,
+          enabled: Boolean(this._notifEnabled),
+          notify_users: Array.isArray(this._notifUsers) ? this._notifUsers : [],
+          presence_filter: this._notifPresenceFilter || "all",
+          cooldown_seconds: Number(this._notifCooldownSeconds ?? 120),
+          dashboard_mirror: Boolean(this._notifDashboardMirror),
+        });
+        if (res?.notifications) {
+          this._notifEnabled = Boolean(res.notifications.enabled);
+          this._notifUsers = Array.isArray(res.notifications.notify_users)
+            ? [...res.notifications.notify_users]
+            : [];
+          this._notifPresenceFilter = res.notifications.presence_filter || "all";
+          this._notifCooldownSeconds = Number(
+            res.notifications.cooldown_seconds ?? 120
+          );
+          this._notifDashboardMirror = Boolean(res.notifications.dashboard_mirror);
+        }
+        this._fireHaptic("success");
+        this._showToast("Notification settings saved");
+      } catch (err) {
+        this._showToast(err?.message || "Failed to save notification settings");
       }
     });
   }
@@ -3932,8 +3994,10 @@ class PassableScreenTimeCard extends LitElement {
       devices: [],
       restrictions: [],
       screen_time_sensors: [],
+      users: [],
     };
     const security = this._wsData?.security || {};
+    const notif = this._wsData?.notifications || {};
 
     return html`
       <div class="modal-tab-body">
@@ -4218,6 +4282,18 @@ class PassableScreenTimeCard extends LitElement {
                                 </select>
                               </div>
 
+                              <label class="inline-check-row">
+                                <input
+                                  type="checkbox"
+                                  .checked=${dev.notify_on_lockout_attempt !== false}
+                                  @change=${(e) =>
+                                    this._updateManagedDeviceMeta(did, {
+                                      notify_on_lockout_attempt: e.target.checked,
+                                    })}
+                                />
+                                <span>Notify on lockout turn-on attempt</span>
+                              </label>
+
                               <button
                                 type="button"
                                 class="danger-outline-btn"
@@ -4304,6 +4380,113 @@ class PassableScreenTimeCard extends LitElement {
                   }}
                 >
                   + Add Restriction Trigger
+                </button>
+              </div>
+
+              <!-- LOCKOUT ATTEMPT NOTIFICATIONS -->
+              <div class="passable-section-card">
+                <div class="passable-section-header">
+                  <span class="passable-section-title">Lockout Attempt Notifications</span>
+                  <span class="zone-inline-chip ${notif.enabled ? "success" : "neutral"}">
+                    ${notif.enabled ? "Active" : "Disabled"}
+                  </span>
+                </div>
+
+                <div class="switch-control-row">
+                  <div>
+                    <div class="switch-title">Notify on Lockout Attempt</div>
+                    <div class="switch-sub">Alert selected users when a locked device is turned on</div>
+                  </div>
+                  <button
+                    type="button"
+                    class="m3-switch ${this._notifEnabled ? "on" : ""}"
+                    @click=${() => (this._notifEnabled = !this._notifEnabled)}
+                  >
+                    <span class="m3-knob"></span>
+                  </button>
+                </div>
+
+                <div class="field-group">
+                  <label class="field-label">Notify Users</label>
+                  ${(candidates.users || []).length === 0
+                    ? html`<div class="muted-hint">No person entities found in Home Assistant.</div>`
+                    : html`
+                        <div class="notif-users-list">
+                          ${(candidates.users || []).map((u) => {
+                            const selected = (this._notifUsers || []).includes(u.id);
+                            return html`
+                              <div class="notif-user-row">
+                                <div class="notif-user-info">
+                                  <ha-icon icon="mdi:account-circle-outline" style="--mdc-icon-size:18px;"></ha-icon>
+                                  <span>${u.name}</span>
+                                  ${u.state === "home" || u.state === "not_home"
+                                    ? html`<span class="notif-user-state">${u.state === "home" ? "Home" : "Away"}</span>`
+                                    : ""}
+                                </div>
+                                <button
+                                  type="button"
+                                  class="m3-switch ${selected ? "on" : ""}"
+                                  @click=${() => this._toggleNotifUser(u.id, !selected)}
+                                >
+                                  <span class="m3-knob"></span>
+                                </button>
+                              </div>
+                            `;
+                          })}
+                        </div>
+                      `}
+                </div>
+
+                <div class="two-col-grid">
+                  <div class="field-group">
+                    <label class="field-label">Presence Filter</label>
+                    <select
+                      class="field-input"
+                      .value=${this._notifPresenceFilter}
+                      @change=${(e) => (this._notifPresenceFilter = e.target.value)}
+                    >
+                      <option value="all">Always (Home or Away)</option>
+                      <option value="home_only">Only When Home</option>
+                    </select>
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label">Repeat Cooldown</label>
+                    <select
+                      class="field-input"
+                      .value=${String(this._notifCooldownSeconds)}
+                      @change=${(e) => (this._notifCooldownSeconds = Number(e.target.value))}
+                    >
+                      <option value="0">No cooldown</option>
+                      <option value="30">30 seconds</option>
+                      <option value="60">1 minute</option>
+                      <option value="120">2 minutes (Default)</option>
+                      <option value="300">5 minutes</option>
+                      <option value="600">10 minutes</option>
+                      <option value="900">15 minutes</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="switch-control-row">
+                  <div>
+                    <div class="switch-title">Mirror to Dashboard Notification Center</div>
+                    <div class="switch-sub">Off by default so wall panels cannot tap Unlock without PIN</div>
+                  </div>
+                  <button
+                    type="button"
+                    class="m3-switch ${this._notifDashboardMirror ? "on" : ""}"
+                    @click=${() => (this._notifDashboardMirror = !this._notifDashboardMirror)}
+                  >
+                    <span class="m3-knob"></span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  class="primary-cta-btn sky"
+                  @click=${() => this._saveNotificationSettings()}
+                >
+                  Save Notification Settings
                 </button>
               </div>
 
@@ -6888,6 +7071,37 @@ class PassableScreenTimeCard extends LitElement {
       }
       .switch-sub {
         font-size: 11.5px;
+        color: var(--m3-on-surface-variant);
+      }
+      .notif-users-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 4px 0;
+      }
+      .notif-user-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 8px 10px;
+        border-radius: var(--m3-radius-md, 14px);
+        background: var(--m3-surface-high);
+      }
+      .notif-user-info {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--m3-on-surface);
+      }
+      .notif-user-state {
+        font-size: 10.5px;
+        font-weight: 700;
+        padding: 2px 8px;
+        border-radius: var(--m3-radius-full, 9999px);
+        background: var(--m3-surface-highest);
         color: var(--m3-on-surface-variant);
       }
       .m3-switch {

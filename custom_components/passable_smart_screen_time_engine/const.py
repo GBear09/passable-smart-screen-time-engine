@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "passable_smart_screen_time_engine"
-VERSION = "2.6.0"
+VERSION = "2.7.0"
 STORAGE_KEY = "passable_smart_screen_time_engine"
 STORAGE_VERSION = 1
 
@@ -53,6 +53,13 @@ SIGNAL_DEVICE_UPDATED = "passable_screen_time_device_updated"
 SIGNAL_DEVICE_ADDED = "passable_screen_time_device_added"
 SIGNAL_ENGINE_UPDATED = "passable_screen_time_engine_updated"
 SIGNAL_STORAGE_UPDATED = "passable_screen_time_storage_updated"
+
+EVENT_LOCKOUT_ATTEMPT = "passable_screen_time_lockout_attempt"
+EVENT_LOCKOUT_CLEARED = "passable_screen_time_lockout_cleared"
+DEFAULT_NOTIFICATION_COOLDOWN = 120
+PRESENCE_FILTER_ALL = "all"
+PRESENCE_FILTER_HOME_ONLY = "home_only"
+VALID_PRESENCE_FILTERS = (PRESENCE_FILTER_ALL, PRESENCE_FILTER_HOME_ONLY)
 
 FRONTEND_URL_PATH = "/passable_screen_time_frontend/passable-screen-time-card.js"
 

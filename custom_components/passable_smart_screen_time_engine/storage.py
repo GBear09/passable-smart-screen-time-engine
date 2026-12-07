@@ -15,10 +15,12 @@ from homeassistant.helpers.storage import Store
 from .const import (
     DAYS_OF_WEEK,
     DEFAULT_DAILY_LIMIT,
+    DEFAULT_NOTIFICATION_COOLDOWN,
     DEFAULT_TIMER_DURATION,
     DEVICE_CATEGORIES,
     DEVICE_TYPE_MEDIA_PLAYER,
     DEVICE_TYPE_NETWORK_SWITCH,
+    PRESENCE_FILTER_ALL,
     REASON_MANUAL,
     REASON_SCHEDULE,
     RECURRENCE_BIWEEKLY,
@@ -26,6 +28,7 @@ from .const import (
     STORAGE_KEY,
     STORAGE_VERSION,
     TIMER_MODE_UNLOCK,
+    VALID_PRESENCE_FILTERS,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -96,6 +99,17 @@ def _default_security_data() -> dict[str, Any]:
         "require_pin_for_unlock": True,
         "require_pin_for_timers": True,
         "require_pin_for_settings": True,
+    }
+
+
+def _default_notifications_data() -> dict[str, Any]:
+    """Return default lockout-attempt notification settings."""
+    return {
+        "enabled": False,
+        "notify_users": [],
+        "presence_filter": PRESENCE_FILTER_ALL,
+        "cooldown_seconds": DEFAULT_NOTIFICATION_COOLDOWN,
+        "dashboard_mirror": False,
     }
 
 
@@ -172,6 +186,7 @@ def get_default_device_data(
         "screen_time_date": None,
         "active_app": "None",
         "apps_used_today": [],
+        "notify_on_lockout_attempt": True,
     }
 
 
@@ -187,6 +202,7 @@ class PassableScreenTimeStorage:
             "global_restrictions": [],
             "default_daily_limit": DEFAULT_DAILY_LIMIT,
             "security": _default_security_data(),
+            "notifications": _default_notifications_data(),
             "initial_seed_complete": False,
         }
 
@@ -209,6 +225,18 @@ class PassableScreenTimeStorage:
             for k, v in sec_defaults.items():
                 if k not in self.data["security"]:
                     self.data["security"][k] = v
+                    modified = True
+
+        if "notifications" not in self.data or not isinstance(
+            self.data["notifications"], dict
+        ):
+            self.data["notifications"] = _default_notifications_data()
+            modified = True
+        else:
+            notif_defaults = _default_notifications_data()
+            for k, v in notif_defaults.items():
+                if k not in self.data["notifications"]:
+                    self.data["notifications"][k] = v
                     modified = True
 
         # Automatic migration & cleanup of legacy/accidental entries
@@ -326,6 +354,9 @@ class PassableScreenTimeStorage:
                 modified = True
             if "active_schedule_name" not in dev:
                 dev["active_schedule_name"] = None
+                modified = True
+            if "notify_on_lockout_attempt" not in dev:
+                dev["notify_on_lockout_attempt"] = True
                 modified = True
             if "timer_mode" not in dev:
                 dev["timer_mode"] = (
@@ -475,6 +506,79 @@ class PassableScreenTimeStorage:
 
         await self.async_save()
         return self.get_public_security_settings()
+
+    # =========================================================================
+    # LOCKOUT ATTEMPT NOTIFICATIONS
+    # =========================================================================
+
+    def get_notification_settings(self) -> dict[str, Any]:
+        """Return normalized lockout-attempt notification settings."""
+        raw = self.data.get("notifications")
+        if not isinstance(raw, dict):
+            return _default_notifications_data()
+        defaults = _default_notifications_data()
+        users_raw = raw.get("notify_users")
+        notify_users = (
+            [str(u).strip() for u in users_raw if str(u).strip()]
+            if isinstance(users_raw, list)
+            else []
+        )
+        pres = raw.get("presence_filter", PRESENCE_FILTER_ALL)
+        if pres not in VALID_PRESENCE_FILTERS:
+            pres = PRESENCE_FILTER_ALL
+        try:
+            cooldown = max(
+                0,
+                min(
+                    3600,
+                    int(raw.get("cooldown_seconds", DEFAULT_NOTIFICATION_COOLDOWN)),
+                ),
+            )
+        except (TypeError, ValueError):
+            cooldown = DEFAULT_NOTIFICATION_COOLDOWN
+        return {
+            "enabled": bool(raw.get("enabled", defaults["enabled"])),
+            "notify_users": list(dict.fromkeys(notify_users)),
+            "presence_filter": pres,
+            "cooldown_seconds": cooldown,
+            "dashboard_mirror": bool(
+                raw.get("dashboard_mirror", defaults["dashboard_mirror"])
+            ),
+        }
+
+    async def async_update_notification_settings(
+        self,
+        enabled: bool | None = None,
+        notify_users: list[str] | None = None,
+        presence_filter: str | None = None,
+        cooldown_seconds: int | None = None,
+        dashboard_mirror: bool | None = None,
+    ) -> dict[str, Any]:
+        """Update lockout-attempt notification settings and persist."""
+        notif = self.data.setdefault("notifications", _default_notifications_data())
+        if enabled is not None:
+            notif["enabled"] = bool(enabled)
+        if notify_users is not None:
+            cleaned: list[str] = []
+            seen: set[str] = set()
+            for u in notify_users:
+                s = str(u).strip()
+                if s and s not in seen:
+                    seen.add(s)
+                    cleaned.append(s)
+            notif["notify_users"] = cleaned
+        if presence_filter is not None and presence_filter in VALID_PRESENCE_FILTERS:
+            notif["presence_filter"] = presence_filter
+        if cooldown_seconds is not None:
+            try:
+                notif["cooldown_seconds"] = max(0, min(3600, int(cooldown_seconds)))
+            except (TypeError, ValueError):
+                pass
+        if dashboard_mirror is not None:
+            notif["dashboard_mirror"] = bool(dashboard_mirror)
+
+        await self.async_save()
+        return self.get_notification_settings()
 
     async def async_import_legacy_helpers(self) -> int:
         """Automatically import legacy input_text and input_boolean helpers into .storage."""

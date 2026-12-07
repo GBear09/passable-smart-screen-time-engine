@@ -30,9 +30,12 @@ from .const import (
     CONF_GLOBAL_RESTRICTIONS,
     DAYS_OF_WEEK,
     DEFAULT_DAILY_LIMIT,
+    DEFAULT_NOTIFICATION_COOLDOWN,
     DEVICE_TYPE_MEDIA_PLAYER,
     DEVICE_TYPE_NETWORK_SWITCH,
     DOMAIN,
+    EVENT_LOCKOUT_ATTEMPT,
+    EVENT_LOCKOUT_CLEARED,
     IGNORED_APPS,
     REASON_DAILY_LIMIT,
     REASON_MANUAL,
@@ -406,6 +409,8 @@ class PassableScreenTimeEngine:
         self._device_state_listeners: list[CALLBACK_TYPE] = []
         self._enforce_tasks: dict[str, asyncio.Task] = {}
         self._last_enforce_time: dict[str, float] = {}
+        self._last_attempt_notify_time: dict[str, float] = {}
+        self._last_lock_time: dict[str, float] = {}
         self._active_restrictions: set[str] = set()
         self._syncing_options: bool = False
 
@@ -935,9 +940,14 @@ class PassableScreenTimeEngine:
         if not dev:
             return
 
+        was_locked = bool(dev.get("locked", False))
         updates: dict[str, Any] = {"locked": locked}
 
         if locked:
+            try:
+                self._last_lock_time[device_id] = asyncio.get_running_loop().time()
+            except RuntimeError:
+                pass
             updates["locked_by_schedule"] = bool(by_schedule)
             updates["manual_unlock_override"] = False
             updates["daily_limit_overridden_today"] = False
@@ -984,6 +994,18 @@ class PassableScreenTimeEngine:
         if locked:
             await self._async_enforce_device_locked(device_id)
         else:
+            self._last_attempt_notify_time.pop(device_id, None)
+            self._last_lock_time.pop(device_id, None)
+            if was_locked:
+                self.hass.bus.async_fire(
+                    EVENT_LOCKOUT_CLEARED,
+                    {
+                        "device_id": device_id,
+                        "device_name": dev.get("name") or device_id,
+                        "target_entity": dev.get("target_entity"),
+                        "tag": f"screen_time_attempt_{device_id}",
+                    },
+                )
             dev_type = dev.get("device_type", DEVICE_TYPE_MEDIA_PLAYER)
             if power_on or dev_type == DEVICE_TYPE_NETWORK_SWITCH:
                 await self._async_enforce_device_unlocked(device_id)
@@ -1523,6 +1545,9 @@ class PassableScreenTimeEngine:
                 self.hass.async_create_task(
                     self._async_enforce_device_locked(device_id)
                 )
+                self._maybe_fire_lockout_attempt_event(
+                    device_id, dev_data, new_state.state, now_ts
+                )
 
         # Track Active Streaming App
         if is_active and dev_type == DEVICE_TYPE_MEDIA_PLAYER:
@@ -1573,6 +1598,91 @@ class PassableScreenTimeEngine:
                 await self.async_reconcile_device_screen_time(device_id)
 
             self.hass.async_create_task(_delayed_reconcile())
+
+    def _maybe_fire_lockout_attempt_event(
+        self,
+        device_id: str,
+        dev_data: dict[str, Any],
+        detected_state: str,
+        now_ts: float,
+    ) -> None:
+        """Emit a rate-limited HA event when a locked device is turned on."""
+        notif = self.storage.get_notification_settings()
+        if not notif.get("enabled", False):
+            return
+        if not dev_data.get("notify_on_lockout_attempt", True):
+            return
+
+        # Suppress false-positive alerts while a device finishes powering off right after locking
+        last_lock_ts = self._last_lock_time.get(device_id, -1e9)
+        if (now_ts - last_lock_ts) < 15.0:
+            return
+
+        dashboard_mirror = bool(notif.get("dashboard_mirror", False))
+        notify_persons: list[str] = []
+        notify_slugs: list[str] = []
+        notify_user_ids: list[str] = []
+        notify_names: list[str] = []
+
+        for raw_u in notif.get("notify_users", []):
+            u = str(raw_u).strip()
+            if not u:
+                continue
+            if u.startswith("person."):
+                slug = u.split(".", 1)[1]
+                st = self.hass.states.get(u)
+                friendly = (
+                    st.attributes.get("friendly_name")
+                    if st and st.attributes.get("friendly_name")
+                    else slug.replace("_", " ").title()
+                )
+                uid = st.attributes.get("user_id") if st else None
+                notify_persons.append(u)
+                notify_slugs.append(slug)
+                notify_names.append(friendly)
+                if uid:
+                    notify_user_ids.append(str(uid))
+            else:
+                notify_slugs.append(u)
+                notify_names.append(u)
+
+        if not notify_persons and not notify_slugs and not dashboard_mirror:
+            return
+
+        try:
+            cooldown = max(
+                0,
+                int(notif.get("cooldown_seconds", DEFAULT_NOTIFICATION_COOLDOWN)),
+            )
+        except (TypeError, ValueError):
+            cooldown = DEFAULT_NOTIFICATION_COOLDOWN
+
+        last_notify_ts = self._last_attempt_notify_time.get(device_id, -1e9)
+        if cooldown > 0 and (now_ts - last_notify_ts) < cooldown:
+            return
+
+        self._last_attempt_notify_time[device_id] = now_ts
+        self.hass.bus.async_fire(
+            EVENT_LOCKOUT_ATTEMPT,
+            {
+                "device_id": device_id,
+                "device_name": dev_data.get("name") or device_id,
+                "target_entity": dev_data.get("target_entity"),
+                "device_type": dev_data.get("device_type", DEVICE_TYPE_MEDIA_PLAYER),
+                "device_category": dev_data.get("device_category", "tv"),
+                "detected_state": detected_state,
+                "locked_reason": dev_data.get("locked_reason") or REASON_MANUAL,
+                "active_schedule_name": dev_data.get("active_schedule_name"),
+                "notify_persons": notify_persons,
+                "notify_slugs": notify_slugs,
+                "notify_user_ids": notify_user_ids,
+                "notify_names": notify_names,
+                "presence_filter": notif.get("presence_filter", "all"),
+                "dashboard_mirror": dashboard_mirror,
+                "cooldown_seconds": cooldown,
+                "tag": f"screen_time_attempt_{device_id}",
+            },
+        )
 
     @callback
     def _async_minute_check(self, now: datetime) -> None:
@@ -1715,6 +1825,8 @@ class PassableScreenTimeEngine:
             if not task.done():
                 task.cancel()
         self._last_enforce_time.pop(device_id, None)
+        self._last_attempt_notify_time.pop(device_id, None)
+        self._last_lock_time.pop(device_id, None)
 
         await self.storage.async_remove_device(device_id)
         await self._async_sync_config_entry_options()
@@ -1767,3 +1879,5 @@ class PassableScreenTimeEngine:
                 task.cancel()
         self._enforce_tasks.clear()
         self._last_enforce_time.clear()
+        self._last_attempt_notify_time.clear()
+        self._last_lock_time.clear()

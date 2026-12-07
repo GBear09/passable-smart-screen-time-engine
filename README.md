@@ -141,6 +141,11 @@ hide_admin_setup: false
 * `passable_smart_screen_time_engine.cancel_timer`: Cancel an active timer.
 * `passable_smart_screen_time_engine.import_legacy_helpers`: Scan and import schedules from legacy helpers into `.storage`.
 
+### Lockout Attempt Events & Card Settings
+Configure lockout-attempt notifications in the card's **Command Center → Activity → Setup & PIN → Lockout Attempt Notifications** section (select specific `person.*` users, presence filter, repeat cooldown, dashboard mirroring, and per-device enable/mute).
+* `passable_screen_time_lockout_attempt`: Fired (rate-limited by cooldown) when a locked device is turned on outside the 15-second post-lock grace window. Includes `device_id`, `device_name`, `locked_reason`, `active_schedule_name`, `notify_persons`, `notify_slugs`, `presence_filter`, `dashboard_mirror`, and `tag`.
+* `passable_screen_time_lockout_cleared`: Fired when a locked device is unlocked, allowing automations to auto-clear stale alerts by `tag`.
+
 ---
 
 ## 👨‍👩‍👧 Part of the Passable Suite

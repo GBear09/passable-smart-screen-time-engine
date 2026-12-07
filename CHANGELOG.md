@@ -2,6 +2,12 @@
 
 All notable changes to **Passable Smart Screen Time Engine** will be documented in this file.
 
+## [2.7.0] - 2026-12-07
+
+### ✨ Added
+- **Actionable Lockout Attempt Notifications**: When a locked device is turned on while locked, the engine enforces lockout as before and emits a rate-limited `passable_screen_time_lockout_attempt` Home Assistant event carrying the card-configured recipients, presence filter, and dashboard mirroring preference (with a 15-second post-lock grace window to prevent false positives while a TV finishes powering off). Unlocking a locked device emits `passable_screen_time_lockout_cleared` to auto-dismiss stale alerts.
+- **In-Card Notification Configuration (`Setup & PIN` Tab)**: Added a **Lockout Attempt Notifications** section to the Command Center's `Setup & PIN` tab for enabling/disabling alerts, selecting specific `person.*` users, choosing presence filtering (`Always` vs `Only When Home`), configuring per-device repeat cooldown (`0s`–`15m`, default `2m`), toggling Dashboard Notification Center mirroring (off by default for wall-panel safety), and muting/enabling alerts per managed device.
+
 ## [2.6.0] - 2026-12-05
 
 ### ✨ Added

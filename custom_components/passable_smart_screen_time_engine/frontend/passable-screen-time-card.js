@@ -6,7 +6,7 @@
  * Version 2.0.0 - Passable Suite Summary Card + Inline Quick-Drawer + 4-Tab Command Center
  */
 
-const CARD_VERSION = "2.7.0";
+const CARD_VERSION = "2.8.0";
 const ENGINE_DOMAIN = "passable_smart_screen_time_engine";
 
 const LitElement = Object.getPrototypeOf(
@@ -316,6 +316,9 @@ class PassableScreenTimeCard extends LitElement {
       layout,
       tile_columns: tileColumns,
       detail_mode: config.detail_mode === "popup" ? "popup" : "expand",
+      alert_layout: ["auto", "strip", "compact", "badge"].includes(String(config.alert_layout || "auto").toLowerCase())
+        ? String(config.alert_layout || "auto").toLowerCase()
+        : "auto",
       show_header:
         config.show_header !== undefined
           ? config.show_header !== false
@@ -343,6 +346,41 @@ class PassableScreenTimeCard extends LitElement {
       this._drawerMode = this.config.default_expanded_drawer;
     }
     this._drawerInitialized = true;
+  }
+
+  _resolveAlertLayout() {
+    const mode = String(this.config?.alert_layout || "auto").toLowerCase();
+    if (mode === "strip" || mode === "compact" || mode === "badge") return mode;
+    return this.config?.detail_mode === "popup" ? "compact" : "strip";
+  }
+
+  _collectSummaryAlerts(metrics, canControl) {
+    const list = [];
+    (metrics.activeRestrictions || []).forEach((r) => {
+      list.push({
+        severity: 3,
+        cls: "danger",
+        icon: r.icon || "mdi:shield-alert-outline",
+        label: r.name,
+        shortLabel: r.name.length > 9 ? `${r.name.slice(0, 8)}â€¦` : r.name,
+        title: `${r.name} active${canControl ? " â€” tap to toggle" : ""}`,
+        onClick: canControl ? (ev) => this._toggleRestriction(r.entity, ev) : null,
+      });
+    });
+    if (metrics.nextTimerDev) {
+      const tStr = this._formatRemainingCompact(metrics.nextTimerDev.dev);
+      list.push({
+        severity: 2,
+        cls: metrics.nextTimerDev.dev.timer_mode === "lock" ? "warning" : "info",
+        icon: "mdi:timer-outline",
+        label: tStr,
+        shortLabel: tStr,
+        title: `Active timer on ${metrics.nextTimerDev.dev.name}`,
+        onClick: canControl ? () => this._toggleDrawer(metrics.nextTimerDev.did) : null,
+      });
+    }
+    list.sort((a, b) => b.severity - a.severity);
+    return list;
   }
 
   getCardSize() {
@@ -624,7 +662,7 @@ class PassableScreenTimeCard extends LitElement {
 
   async _submitPin() {
     if (!this._pinInput || this._pinInput.length < 4) {
-      this._pinError = "Enter your 4–6 digit PIN";
+      this._pinError = "Enter your 4â€“6 digit PIN";
       return;
     }
     try {
@@ -770,31 +808,31 @@ class PassableScreenTimeCard extends LitElement {
     const isActive = this._isTargetActive(dev);
 
     if (timerMs > 0) {
-      if (dev.timer_mode === "lock") return `Locked · ${countdown} left`;
-      if (dev.timer_mode === "wind_down") return `Wind-down · ${countdown}`;
-      return `Bonus view · ${countdown}`;
+      if (dev.timer_mode === "lock") return `Locked Â· ${countdown} left`;
+      if (dev.timer_mode === "wind_down") return `Wind-down Â· ${countdown}`;
+      return `Bonus view Â· ${countdown}`;
     }
 
     if (dev.locked) {
-      if (dev.locked_reason === "restriction") return "Locked · Household Rule";
+      if (dev.locked_reason === "restriction") return "Locked Â· Household Rule";
       if (dev.lock_until_midnight || dev.locked_reason === "rest_of_day") {
-        return "Locked · Rest of today";
+        return "Locked Â· Rest of today";
       }
-      if (dev.locked_reason === "daily_limit") return "Locked · Daily limit";
+      if (dev.locked_reason === "daily_limit") return "Locked Â· Daily limit";
       if (dev.locked_reason === "schedule") {
         const schedName = dev.active_schedule_name || "Schedule";
         const nextEv = dev.next_schedule_event;
         if (nextEv && nextEv.action === "unlock") {
-          return `${schedName} · until ${this._formatTime12(nextEv.time)}`;
+          return `${schedName} Â· until ${this._formatTime12(nextEv.time)}`;
         }
-        return `Locked · ${schedName}`;
+        return `Locked Â· ${schedName}`;
       }
       return "Locked manually";
     }
 
     if (isActive) {
       if (dev.active_app && dev.active_app !== "None") {
-        return `▶ ${dev.active_app}`;
+        return `â–¶ ${dev.active_app}`;
       }
       return isSwitch ? "Wi-Fi Active" : "Screen On";
     }
@@ -1710,143 +1748,149 @@ class PassableScreenTimeCard extends LitElement {
           ? `${metrics.lockedCount}/${metrics.totalDevices} Locked`
           : `All ${metrics.totalDevices} Permitted`;
 
+    const alertLayout = this._resolveAlertLayout();
+    const summaryAlerts = this._collectSummaryAlerts(metrics, canControl);
+    const topAlert = summaryAlerts[0] || null;
+    const badgeCls = topAlert ? (topAlert.cls === "danger" ? "danger" : (topAlert.cls === "warning" ? "warning" : "info")) : "neutral";
+    const badgeTitle = summaryAlerts.map((a) => a.label).join(" â€¢ ");
+    const badgeText = summaryAlerts.length > 1 ? String(summaryAlerts.length) : "!";
+
+    const renderSummaryAlertChip = (a, extraCls = "", useShort = false) => a.onClick
+      ? html`
+          <button
+            type="button"
+            class="zone-inline-chip clickable ${a.cls} ${extraCls}"
+            @click=${a.onClick}
+            title="${a.title}"
+          >
+            <ha-icon icon="${a.icon}" style="--mdc-icon-size:12px;"></ha-icon>
+            <span>${useShort ? a.shortLabel : a.label}</span>
+          </button>
+        `
+      : html`
+          <span class="zone-inline-chip ${a.cls} ${extraCls}" title="${a.title}">
+            <ha-icon icon="${a.icon}" style="--mdc-icon-size:12px;"></ha-icon>
+            <span>${useShort ? a.shortLabel : a.label}</span>
+          </span>
+        `;
+
     return html`
       <div class="screen-time-summary-strip ${toneClass}">
-        <div class="summary-strip-left">
-          <span class="summary-status-dot ${toneClass}"></span>
-          ${canControl
-            ? html`
-                <button
-                  type="button"
-                  class="strip-active-pill ${this._drawerMode === "all" ? "drawer-open" : ""} ${toneClass}"
-                  @click=${() => this._toggleDrawer("all")}
-                  title="Tap to expand all screens"
-                >
-                  ${pillLabel}
-                </button>
-              `
-            : html`<span class="strip-active-pill ${toneClass}">${pillLabel}</span>`}
-
-          ${metrics.nextTimerDev
-            ? html`
-                <span class="summary-sep">•</span>
-                ${canControl
-                  ? html`
-                      <button
-                        type="button"
-                        class="zone-inline-chip clickable ${metrics.nextTimerDev.dev.timer_mode === "lock" ? "warning" : "info"}"
-                        @click=${() => this._toggleDrawer(metrics.nextTimerDev.did)}
-                        title="Active timer on ${metrics.nextTimerDev.dev.name}"
-                      >
-                        <ha-icon icon="mdi:timer-outline" style="--mdc-icon-size:12px;"></ha-icon>
-                        <span>${this._formatRemainingCompact(metrics.nextTimerDev.dev)}</span>
-                      </button>
-                    `
-                  : html`
-                      <span
-                        class="zone-inline-chip ${metrics.nextTimerDev.dev.timer_mode === "lock" ? "warning" : "info"}"
-                        title="Active timer on ${metrics.nextTimerDev.dev.name}"
-                      >
-                        <ha-icon icon="mdi:timer-outline" style="--mdc-icon-size:12px;"></ha-icon>
-                        <span>${this._formatRemainingCompact(metrics.nextTimerDev.dev)}</span>
-                      </span>
-                    `}
-              `
-            : metrics.watchingCount > 0
-              ? html`
-                  <span class="summary-sep">•</span>
-                  <span class="strip-metric-text success">
-                    ${metrics.watchingCount} Watching
-                  </span>
-                `
-              : metrics.totalMinutes > 0
-                ? html`
-                    <span class="summary-sep">•</span>
-                    <span class="strip-metric-text">
-                      ${this._formatMins(metrics.totalMinutes)} today
-                    </span>
-                  `
-                : ""}
-        </div>
-
-        <div class="summary-strip-right">
-          ${canControl && this._isPinSessionUnlocked()
-            ? html`
-                <button
-                  type="button"
-                  class="icon-circle-btn pin-unlocked"
-                  @click=${() => this._lockPinSession()}
-                  title="Parent session unlocked — tap to lock"
-                >
-                  <ha-icon icon="mdi:lock-open-check-outline" style="--mdc-icon-size:15px;"></ha-icon>
-                </button>
-              `
-            : ""}
-
-          ${metrics.activeRestrictions.slice(0, 1).map((r) =>
-            canControl
+        <div class="summary-strip-main">
+          <div class="summary-strip-left">
+            <span class="summary-status-dot ${toneClass}"></span>
+            ${canControl
               ? html`
                   <button
                     type="button"
-                    class="zone-inline-chip danger clickable"
-                    @click=${(ev) => this._toggleRestriction(r.entity, ev)}
-                    title="${r.name} active — tap to toggle"
+                    class="strip-active-pill ${this._drawerMode === "all" ? "drawer-open" : ""} ${toneClass}"
+                    @click=${() => this._toggleDrawer("all")}
+                    title="Tap to expand all screens"
                   >
-                    <ha-icon icon="${r.icon || "mdi:shield-alert-outline"}" style="--mdc-icon-size:12px;"></ha-icon>
-                    <span>${r.name}</span>
+                    ${pillLabel}
                   </button>
                 `
-              : html`
-                  <span class="zone-inline-chip danger" title="${r.name} active">
-                    <ha-icon icon="${r.icon || "mdi:shield-alert-outline"}" style="--mdc-icon-size:12px;"></ha-icon>
-                    <span>${r.name}</span>
-                  </span>
+              : html`<span class="strip-active-pill ${toneClass}">${pillLabel}</span>`}
+
+            ${!metrics.nextTimerDev && (alertLayout === "strip" || summaryAlerts.length === 0)
+              ? metrics.watchingCount > 0
+                ? html`
+                    <span class="summary-sep strip-secondary-metric">â€¢</span>
+                    <span class="strip-metric-text success strip-secondary-metric">
+                      ${metrics.watchingCount} Watching
+                    </span>
+                  `
+                : metrics.totalMinutes > 0
+                  ? html`
+                      <span class="summary-sep strip-secondary-metric">â€¢</span>
+                      <span class="strip-metric-text strip-secondary-metric">
+                        ${this._formatMins(metrics.totalMinutes)} today
+                      </span>
+                    `
+                  : ""
+              : ""}
+          </div>
+
+          <div class="summary-strip-right">
+            ${alertLayout === "compact" && topAlert
+              ? html`
+                  ${renderSummaryAlertChip(topAlert, "compact-inline", true)}
+                  ${summaryAlerts.length > 1
+                    ? html`<span class="zone-inline-chip neutral compact-inline" title="${badgeTitle}">+${summaryAlerts.length - 1}</span>`
+                    : ""}
                 `
-          )}
+              : ""}
 
-          ${canControl && metrics.totalDevices > 0
-            ? html`
-                <button
-                  type="button"
-                  class="master-pill-btn ${anyLocked ? "locked" : ""}"
-                  @click=${(ev) => this._setLockout("all", !anyLocked, {}, ev)}
-                  title="${anyLocked ? "Unlock all screens" : "Lock all screens"}"
-                >
-                  <ha-icon
-                    icon="${anyLocked ? "mdi:lock-open-variant" : "mdi:lock"}"
-                    style="--mdc-icon-size:13px;"
-                  ></ha-icon>
-                  <span>${anyLocked ? "Unlock All" : "Lock All"}</span>
-                </button>
-              `
-            : ""}
+            ${canControl && this._isPinSessionUnlocked()
+              ? html`
+                  <button
+                    type="button"
+                    class="icon-circle-btn pin-unlocked"
+                    @click=${() => this._lockPinSession()}
+                    title="Parent session unlocked â€” tap to lock"
+                  >
+                    <ha-icon icon="mdi:lock-open-check-outline" style="--mdc-icon-size:15px;"></ha-icon>
+                  </button>
+                `
+              : ""}
 
-          ${canControl && this.config?.show_stats_button !== false
-            ? html`
-                <button
-                  type="button"
-                  class="icon-circle-btn"
-                  @click=${(ev) => this._openModal("activity", null, ev)}
-                  title="Open Activity & Setup"
-                >
-                  <ha-icon icon="mdi:chart-bar" style="--mdc-icon-size:15px;"></ha-icon>
-                </button>
-              `
-            : ""}
+            ${canControl && metrics.totalDevices > 0
+              ? html`
+                  <button
+                    type="button"
+                    class="icon-circle-btn master-lock-btn ${anyLocked ? "locked" : ""}"
+                    @click=${(ev) => this._setLockout("all", !anyLocked, {}, ev)}
+                    title="${anyLocked ? "Unlock all screens" : "Lock all screens"}"
+                    aria-label="${anyLocked ? "Unlock all screens" : "Lock all screens"}"
+                  >
+                    <ha-icon
+                      icon="${anyLocked ? "mdi:lock-open-variant" : "mdi:lock"}"
+                      style="--mdc-icon-size:15px;"
+                    ></ha-icon>
+                  </button>
+                `
+              : ""}
 
-          ${canControl
-            ? html`
-                <button
-                  type="button"
-                  class="icon-circle-btn"
-                  @click=${(ev) => this._openModal("controls", null, ev)}
-                  title="Open Screen Time Command Center"
-                >
-                  <ha-icon icon="mdi:tune-variant" style="--mdc-icon-size:15px;"></ha-icon>
-                </button>
-              `
-            : ""}
+            ${canControl && this.config?.show_stats_button !== false
+              ? html`
+                  <button
+                    type="button"
+                    class="icon-circle-btn"
+                    @click=${(ev) => this._openModal("activity", null, ev)}
+                    title="Open Activity & Setup"
+                  >
+                    <ha-icon icon="mdi:chart-bar" style="--mdc-icon-size:15px;"></ha-icon>
+                  </button>
+                `
+              : ""}
+
+            ${canControl
+              ? html`
+                  <button
+                    type="button"
+                    class="icon-circle-btn badge-anchor"
+                    @click=${(ev) => this._openModal("controls", null, ev)}
+                    title="${summaryAlerts.length > 0 ? `Open Screen Time Command Center (${badgeTitle})` : "Open Screen Time Command Center"}"
+                  >
+                    <ha-icon icon="mdi:tune-variant" style="--mdc-icon-size:15px;"></ha-icon>
+                    ${topAlert && alertLayout === "badge"
+                      ? html`<span class="icon-corner-badge ${badgeCls}" title="${badgeTitle}">${badgeText}</span>`
+                      : topAlert && alertLayout === "compact"
+                      ? html`<span class="icon-corner-badge narrow-fallback ${badgeCls}" title="${badgeTitle}">${badgeText}</span>`
+                      : ""}
+                  </button>
+                `
+              : ""}
+          </div>
         </div>
+
+        ${alertLayout === "strip" && summaryAlerts.length > 0
+          ? html`
+              <div class="summary-alert-substrip">
+                ${summaryAlerts.map((a) => renderSummaryAlertChip(a))}
+              </div>
+            `
+          : ""}
       </div>
     `;
   }
@@ -2000,7 +2044,7 @@ class PassableScreenTimeCard extends LitElement {
                       ? html`<span class="zone-inline-chip ${dev.timer_mode === "lock" ? "warning" : "info"}">${this._formatRemainingCompact(dev)}</span>`
                       : ""}
                     ${dev.active_app && dev.active_app !== "None"
-                      ? html`<span class="zone-inline-chip success">▶ ${dev.active_app}</span>`
+                      ? html`<span class="zone-inline-chip success">â–¶ ${dev.active_app}</span>`
                       : ""}
                   </div>
                   <div class="row-sub">
@@ -2093,7 +2137,7 @@ class PassableScreenTimeCard extends LitElement {
               @pointercancel=${canControl ? () => this._handleRingPointerCancel() : null}
               @pointerleave=${canControl ? () => this._handleRingPointerCancel() : null}
               @click=${canControl ? (ev) => this._handleRingClick(did, ev) : null}
-              title="${canControl ? `Tap: quick drawer • Hold: lock/unlock ${dev.name}` : `${dev.name} • ${statusWord}`}"
+              title="${canControl ? `Tap: quick drawer â€¢ Hold: lock/unlock ${dev.name}` : `${dev.name} â€¢ ${statusWord}`}"
             >
               <div class="ring-wrap">
                 ${svg`
@@ -2127,7 +2171,7 @@ class PassableScreenTimeCard extends LitElement {
               </div>
               <span class="ring-name">${dev.name}</span>
               <span class="ring-sub ${tone}">
-                ${dev.locked ? "Locked" : `${centerVal} · ${statusWord}`}
+                ${dev.locked ? "Locked" : `${centerVal} Â· ${statusWord}`}
               </span>
             </button>
           `;
@@ -2159,7 +2203,7 @@ class PassableScreenTimeCard extends LitElement {
           : `All ${metrics.totalDevices} Open`;
 
     const subLabel = metrics.nextTimerDev
-      ? `⏱ ${this._formatRemainingCompact(metrics.nextTimerDev.dev)}`
+      ? `â± ${this._formatRemainingCompact(metrics.nextTimerDev.dev)}`
       : metrics.watchingCount > 0
         ? `${metrics.watchingCount} Watching`
         : metrics.totalMinutes > 0
@@ -2171,7 +2215,7 @@ class PassableScreenTimeCard extends LitElement {
         <div
           class="dock-summary ${toneClass} ${canControl ? "clickable" : "readonly"}"
           @click=${canControl ? () => this._toggleDrawer("all") : null}
-          title="${canControl ? "Tap to expand all screens" : `${pillLabel} · ${subLabel}`}"
+          title="${canControl ? "Tap to expand all screens" : `${pillLabel} Â· ${subLabel}`}"
         >
           <div class="dock-summary-main">
             <div class="dock-summary-top">
@@ -2257,7 +2301,7 @@ class PassableScreenTimeCard extends LitElement {
               type="button"
               class="zone-inline-chip danger clickable"
               @click=${(ev) => this._toggleRestriction(r.entity, ev)}
-              title="${r.name} active — tap to toggle"
+              title="${r.name} active â€” tap to toggle"
             >
               <ha-icon icon="${r.icon || "mdi:shield-alert-outline"}" style="--mdc-icon-size:12px;"></ha-icon>
               <span>${r.name}</span>
@@ -2272,12 +2316,12 @@ class PassableScreenTimeCard extends LitElement {
     } else if (metrics.nextTimerDev) {
       priorityChip = html`
         <span class="zone-inline-chip ${metrics.nextTimerDev.dev.timer_mode === "lock" ? "warning" : "info"}">
-          ⏱ ${this._formatRemainingCompact(metrics.nextTimerDev.dev)}
+          â± ${this._formatRemainingCompact(metrics.nextTimerDev.dev)}
         </span>
       `;
     } else if (activeAppEntry) {
       priorityChip = html`
-        <span class="zone-inline-chip success">▶ ${activeAppEntry[1].active_app}</span>
+        <span class="zone-inline-chip success">â–¶ ${activeAppEntry[1].active_app}</span>
       `;
     } else if (metrics.lockedCount > 0) {
       priorityChip = html`
@@ -2293,16 +2337,16 @@ class PassableScreenTimeCard extends LitElement {
             ? `${watchingEntry[1].name} active`
             : `${metrics.watchingCount} active`;
         if (metrics.lockedCount > 0) {
-          statusText += ` · ${metrics.lockedCount} locked`;
+          statusText += ` Â· ${metrics.lockedCount} locked`;
         }
       } else if (metrics.lockedCount === metrics.totalDevices) {
         statusText = `All ${metrics.totalDevices} locked`;
       } else if (metrics.lockedCount > 0) {
-        statusText = `${metrics.lockedCount} locked · ${metrics.permittedCount} open`;
+        statusText = `${metrics.lockedCount} locked Â· ${metrics.permittedCount} open`;
       } else {
         statusText =
           metrics.totalMinutes > 0
-            ? `All open · ${this._formatMins(metrics.totalMinutes)} today`
+            ? `All open Â· ${this._formatMins(metrics.totalMinutes)} today`
             : "All permitted";
       }
     }
@@ -2375,7 +2419,7 @@ class PassableScreenTimeCard extends LitElement {
                 <span class="sub-truncate">${statusText}</span>
                 ${canControl && metrics.totalDevices > 0
                   ? html`
-                      <span class="summary-sep">•</span>
+                      <span class="summary-sep">â€¢</span>
                       <button
                         type="button"
                         class="hero-inline-expand-btn ${isDrawerOpen ? "open" : ""}"
@@ -2406,7 +2450,7 @@ class PassableScreenTimeCard extends LitElement {
                     type="button"
                     class="icon-circle-btn pin-unlocked"
                     @click=${() => this._lockPinSession()}
-                    title="Parent session unlocked — tap to lock"
+                    title="Parent session unlocked â€” tap to lock"
                   >
                     <ha-icon icon="mdi:lock-open-check-outline" style="--mdc-icon-size:15px;"></ha-icon>
                   </button>
@@ -2476,135 +2520,148 @@ class PassableScreenTimeCard extends LitElement {
           ? `${metrics.lockedCount}/${metrics.totalDevices} Locked`
           : `All ${metrics.totalDevices} Open`;
 
+    const alertLayout = this._resolveAlertLayout();
+    const summaryAlerts = this._collectSummaryAlerts(metrics, canControl);
+    const topAlert = summaryAlerts[0] || null;
+    const badgeCls = topAlert ? (topAlert.cls === "danger" ? "danger" : (topAlert.cls === "warning" ? "warning" : "info")) : "neutral";
+    const badgeTitle = summaryAlerts.map((a) => a.label).join(" â€¢ ");
+    const badgeText = summaryAlerts.length > 1 ? String(summaryAlerts.length) : "!";
+
+    const renderSummaryAlertChip = (a, extraCls = "", useShort = false) => a.onClick
+      ? html`
+          <button
+            type="button"
+            class="zone-inline-chip clickable ${a.cls} ${extraCls}"
+            @click=${a.onClick}
+            title="${a.title}"
+          >
+            <ha-icon icon="${a.icon}" style="--mdc-icon-size:12px;"></ha-icon>
+            <span>${useShort ? a.shortLabel : a.label}</span>
+          </button>
+        `
+      : html`
+          <span class="zone-inline-chip ${a.cls} ${extraCls}" title="${a.title}">
+            <ha-icon icon="${a.icon}" style="--mdc-icon-size:12px;"></ha-icon>
+            <span>${useShort ? a.shortLabel : a.label}</span>
+          </span>
+        `;
+
     return html`
       <div class="screen-time-summary-strip ${toneClass}">
-        <div class="summary-strip-left">
-          <span class="summary-status-dot ${toneClass}"></span>
-          ${this.config?.title
-            ? html`<span class="strip-brand-title">${this.config.title}</span>`
-            : ""}
-          ${canControl
-            ? html`
-                <button
-                  type="button"
-                  class="strip-active-pill ${isDrawerOpen ? "drawer-open" : ""} ${toneClass}"
-                  @click=${() => this._toggleDrawer("all")}
-                  title="${isDrawerOpen ? "Collapse screens" : "Tap to expand screens"}"
-                >
-                  ${pillLabel} ${isDrawerOpen ? "▴" : "▾"}
-                </button>
-              `
-            : html`<span class="strip-active-pill ${toneClass}">${pillLabel}</span>`}
-
-          ${metrics.nextTimerDev
-            ? html`
-                <span class="summary-sep">•</span>
-                ${canControl
-                  ? html`
-                      <button
-                        type="button"
-                        class="zone-inline-chip clickable ${metrics.nextTimerDev.dev.timer_mode === "lock" ? "warning" : "info"}"
-                        @click=${() => this._toggleDrawer(metrics.nextTimerDev.did)}
-                      >
-                        <ha-icon icon="mdi:timer-outline" style="--mdc-icon-size:12px;"></ha-icon>
-                        <span>${this._formatRemainingCompact(metrics.nextTimerDev.dev)}</span>
-                      </button>
-                    `
-                  : html`
-                      <span class="zone-inline-chip ${metrics.nextTimerDev.dev.timer_mode === "lock" ? "warning" : "info"}">
-                        <ha-icon icon="mdi:timer-outline" style="--mdc-icon-size:12px;"></ha-icon>
-                        <span>${this._formatRemainingCompact(metrics.nextTimerDev.dev)}</span>
-                      </span>
-                    `}
-              `
-            : metrics.watchingCount > 0
-              ? html`
-                  <span class="summary-sep">•</span>
-                  <span class="strip-metric-text success">${metrics.watchingCount} Active</span>
-                `
-              : metrics.totalMinutes > 0
-                ? html`
-                    <span class="summary-sep">•</span>
-                    <span class="strip-metric-text">${this._formatMins(metrics.totalMinutes)}</span>
-                  `
-                : ""}
-        </div>
-
-        <div class="summary-strip-right">
-          ${canControl && this._isPinSessionUnlocked()
-            ? html`
-                <button
-                  type="button"
-                  class="icon-circle-btn pin-unlocked"
-                  @click=${() => this._lockPinSession()}
-                  title="Parent session unlocked — tap to lock"
-                >
-                  <ha-icon icon="mdi:lock-open-check-outline" style="--mdc-icon-size:15px;"></ha-icon>
-                </button>
-              `
-            : ""}
-
-          ${metrics.activeRestrictions.slice(0, 1).map((r) =>
-            canControl
+        <div class="summary-strip-main">
+          <div class="summary-strip-left">
+            <span class="summary-status-dot ${toneClass}"></span>
+            ${this.config?.title
+              ? html`<span class="strip-brand-title">${this.config.title}</span>`
+              : ""}
+            ${canControl
               ? html`
                   <button
                     type="button"
-                    class="zone-inline-chip danger clickable"
-                    @click=${(ev) => this._toggleRestriction(r.entity, ev)}
+                    class="strip-active-pill ${isDrawerOpen ? "drawer-open" : ""} ${toneClass}"
+                    @click=${() => this._toggleDrawer("all")}
+                    title="${isDrawerOpen ? "Collapse screens" : "Tap to expand screens"}"
                   >
-                    <span>${r.name}</span>
+                    ${pillLabel} ${isDrawerOpen ? "â–´" : "â–¾"}
                   </button>
                 `
-              : html`
-                  <span class="zone-inline-chip danger">
-                    <span>${r.name}</span>
-                  </span>
+              : html`<span class="strip-active-pill ${toneClass}">${pillLabel}</span>`}
+
+            ${!metrics.nextTimerDev && (alertLayout === "strip" || summaryAlerts.length === 0)
+              ? metrics.watchingCount > 0
+                ? html`
+                    <span class="summary-sep strip-secondary-metric">â€¢</span>
+                    <span class="strip-metric-text success strip-secondary-metric">${metrics.watchingCount} Active</span>
+                  `
+                : metrics.totalMinutes > 0
+                  ? html`
+                      <span class="summary-sep strip-secondary-metric">â€¢</span>
+                      <span class="strip-metric-text strip-secondary-metric">${this._formatMins(metrics.totalMinutes)}</span>
+                    `
+                  : ""
+              : ""}
+          </div>
+
+          <div class="summary-strip-right">
+            ${alertLayout === "compact" && topAlert
+              ? html`
+                  ${renderSummaryAlertChip(topAlert, "compact-inline", true)}
+                  ${summaryAlerts.length > 1
+                    ? html`<span class="zone-inline-chip neutral compact-inline" title="${badgeTitle}">+${summaryAlerts.length - 1}</span>`
+                    : ""}
                 `
-          )}
+              : ""}
 
-          ${canControl && metrics.totalDevices > 0
-            ? html`
-                <button
-                  type="button"
-                  class="master-pill-btn ${anyLocked ? "locked" : ""}"
-                  @click=${(ev) => this._setLockout("all", !anyLocked, {}, ev)}
-                  title="${anyLocked ? "Unlock all screens" : "Lock all screens"}"
-                >
-                  <ha-icon
-                    icon="${anyLocked ? "mdi:lock-open-variant" : "mdi:lock"}"
-                    style="--mdc-icon-size:13px;"
-                  ></ha-icon>
-                  <span>${anyLocked ? "Unlock" : "Lock"}</span>
-                </button>
-              `
-            : ""}
+            ${canControl && this._isPinSessionUnlocked()
+              ? html`
+                  <button
+                    type="button"
+                    class="icon-circle-btn pin-unlocked"
+                    @click=${() => this._lockPinSession()}
+                    title="Parent session unlocked â€” tap to lock"
+                  >
+                    <ha-icon icon="mdi:lock-open-check-outline" style="--mdc-icon-size:15px;"></ha-icon>
+                  </button>
+                `
+              : ""}
 
-          ${canControl && this.config?.show_stats_button !== false
-            ? html`
-                <button
-                  type="button"
-                  class="icon-circle-btn"
-                  @click=${(ev) => this._openModal("activity", null, ev)}
-                  title="Open Activity & Setup"
-                >
-                  <ha-icon icon="mdi:chart-bar" style="--mdc-icon-size:15px;"></ha-icon>
-                </button>
-              `
-            : ""}
+            ${canControl && metrics.totalDevices > 0
+              ? html`
+                  <button
+                    type="button"
+                    class="icon-circle-btn master-lock-btn ${anyLocked ? "locked" : ""}"
+                    @click=${(ev) => this._setLockout("all", !anyLocked, {}, ev)}
+                    title="${anyLocked ? "Unlock all screens" : "Lock all screens"}"
+                    aria-label="${anyLocked ? "Unlock all screens" : "Lock all screens"}"
+                  >
+                    <ha-icon
+                      icon="${anyLocked ? "mdi:lock-open-variant" : "mdi:lock"}"
+                      style="--mdc-icon-size:15px;"
+                    ></ha-icon>
+                  </button>
+                `
+              : ""}
 
-          ${canControl
-            ? html`
-                <button
-                  type="button"
-                  class="icon-circle-btn"
-                  @click=${(ev) => this._openModal("controls", null, ev)}
-                  title="Open Screen Time Command Center"
-                >
-                  <ha-icon icon="mdi:tune-variant" style="--mdc-icon-size:15px;"></ha-icon>
-                </button>
-              `
-            : ""}
+            ${canControl && this.config?.show_stats_button !== false
+              ? html`
+                  <button
+                    type="button"
+                    class="icon-circle-btn"
+                    @click=${(ev) => this._openModal("activity", null, ev)}
+                    title="Open Activity & Setup"
+                  >
+                    <ha-icon icon="mdi:chart-bar" style="--mdc-icon-size:15px;"></ha-icon>
+                  </button>
+                `
+              : ""}
+
+            ${canControl
+              ? html`
+                  <button
+                    type="button"
+                    class="icon-circle-btn badge-anchor"
+                    @click=${(ev) => this._openModal("controls", null, ev)}
+                    title="${summaryAlerts.length > 0 ? `Open Screen Time Command Center (${badgeTitle})` : "Open Screen Time Command Center"}"
+                  >
+                    <ha-icon icon="mdi:tune-variant" style="--mdc-icon-size:15px;"></ha-icon>
+                    ${topAlert && alertLayout === "badge"
+                      ? html`<span class="icon-corner-badge ${badgeCls}" title="${badgeTitle}">${badgeText}</span>`
+                      : topAlert && alertLayout === "compact"
+                      ? html`<span class="icon-corner-badge narrow-fallback ${badgeCls}" title="${badgeTitle}">${badgeText}</span>`
+                      : ""}
+                  </button>
+                `
+              : ""}
+          </div>
         </div>
+
+        ${alertLayout === "strip" && summaryAlerts.length > 0
+          ? html`
+              <div class="summary-alert-substrip">
+                ${summaryAlerts.map((a) => renderSummaryAlertChip(a))}
+              </div>
+            `
+          : ""}
       </div>
     `;
   }
@@ -2625,7 +2682,7 @@ class PassableScreenTimeCard extends LitElement {
               @click=${() => this._toggleDrawer("all")}
               title="Tap to expand all screens"
             >
-              <span>All ${metrics.totalDevices} screens idle — tap to expand</span>
+              <span>All ${metrics.totalDevices} screens idle â€” tap to expand</span>
               <ha-icon icon="mdi:chevron-down" style="--mdc-icon-size:15px;"></ha-icon>
             </div>
           `
@@ -2790,7 +2847,7 @@ class PassableScreenTimeCard extends LitElement {
               @click=${() => (this._drawerMode = "all")}
               title="Back to all screens"
             >
-              ← All
+              â† All
             </button>
             <button
               type="button"
@@ -2831,7 +2888,7 @@ class PassableScreenTimeCard extends LitElement {
                       : dev.timer_mode === "wind_down"
                         ? "Wind-Down"
                         : "Viewing Timer"}
-                    · <strong>${this._formatRemainingCompact(dev)}</strong>
+                    Â· <strong>${this._formatRemainingCompact(dev)}</strong>
                   </span>
                 </div>
                 <div class="drawer-timer-btns">
@@ -2988,7 +3045,7 @@ class PassableScreenTimeCard extends LitElement {
                   @click=${(ev) => this._openModal("schedules", null, ev)}
                 >
                   <ha-icon icon="mdi:calendar-clock" style="--mdc-icon-size:13px;"></ha-icon>
-                  <span>Schedules · ${metrics.scheduleEnabledCount}/${metrics.totalDevices}</span>
+                  <span>Schedules Â· ${metrics.scheduleEnabledCount}/${metrics.totalDevices}</span>
                 </button>
                 <button
                   type="button"
@@ -2996,17 +3053,17 @@ class PassableScreenTimeCard extends LitElement {
                   @click=${(ev) => this._openModal("timers", null, ev)}
                 >
                   <ha-icon icon="mdi:timer-sand" style="--mdc-icon-size:13px;"></ha-icon>
-                  <span>Timers${metrics.timerCount > 0 ? ` · ${metrics.timerCount}` : ""}</span>
+                  <span>Timers${metrics.timerCount > 0 ? ` Â· ${metrics.timerCount}` : ""}</span>
                 </button>
               `
             : html`
                 <span class="footer-chip readonly ${metrics.scheduleEnabledCount > 0 ? "sky" : ""}">
                   <ha-icon icon="mdi:calendar-clock" style="--mdc-icon-size:13px;"></ha-icon>
-                  <span>Schedules · ${metrics.scheduleEnabledCount}/${metrics.totalDevices}</span>
+                  <span>Schedules Â· ${metrics.scheduleEnabledCount}/${metrics.totalDevices}</span>
                 </span>
                 <span class="footer-chip readonly ${metrics.timerCount > 0 ? "amber" : ""}">
                   <ha-icon icon="mdi:timer-sand" style="--mdc-icon-size:13px;"></ha-icon>
-                  <span>Timers${metrics.timerCount > 0 ? ` · ${metrics.timerCount}` : ""}</span>
+                  <span>Timers${metrics.timerCount > 0 ? ` Â· ${metrics.timerCount}` : ""}</span>
                 </span>
               `}
         </div>
@@ -3018,7 +3075,7 @@ class PassableScreenTimeCard extends LitElement {
                 class="footer-command-link"
                 @click=${(ev) => this._openModal("controls", null, ev)}
               >
-                Command Center →
+                Command Center â†’
               </button>
             `
           : ""}
@@ -3108,7 +3165,7 @@ class PassableScreenTimeCard extends LitElement {
                           this._modalTab = "activity";
                           this._activitySubTab = "setup";
                         }}
-                      >Configure in Setup →</button>`
+                      >Configure in Setup â†’</button>`
                     : ""}
                 </div>
               `}
@@ -3119,7 +3176,7 @@ class PassableScreenTimeCard extends LitElement {
               <div class="modal-empty-state">
                 No screen time devices configured yet.
                 ${!this.config?.hide_admin_setup
-                  ? html` Open <strong>Activity → Setup</strong> to add TVs or switches.`
+                  ? html` Open <strong>Activity â†’ Setup</strong> to add TVs or switches.`
                   : ""}
               </div>
             `
@@ -3161,7 +3218,7 @@ class PassableScreenTimeCard extends LitElement {
                         class="room-pill-toggle ${dev.locked ? "amber" : "green"}"
                         @click=${(ev) => this._setLockout(did, !dev.locked, {}, ev)}
                       >
-                        ${dev.locked ? "Locked · Unlock" : "Permitted · Lock"}
+                        ${dev.locked ? "Locked Â· Unlock" : "Permitted Â· Lock"}
                       </button>
                     </div>
                   </div>
@@ -3217,7 +3274,7 @@ class PassableScreenTimeCard extends LitElement {
                         this._modalTab = "timers";
                       }}
                     >
-                      ⏱ Timers
+                      â± Timers
                     </button>
                     <button
                       type="button"
@@ -3227,7 +3284,7 @@ class PassableScreenTimeCard extends LitElement {
                         this._modalTab = "schedules";
                       }}
                     >
-                      📅 Schedule
+                      ðŸ“… Schedule
                     </button>
                     <button
                       type="button"
@@ -3325,7 +3382,7 @@ class PassableScreenTimeCard extends LitElement {
                       <div class="drawer-timer-info">
                         <ha-icon icon="${this._getDeviceIcon(dev)}" style="--mdc-icon-size:15px;"></ha-icon>
                         <span>
-                          <strong>${dev.name}</strong> ·
+                          <strong>${dev.name}</strong> Â·
                           ${dev.timer_mode === "lock"
                             ? "Locked"
                             : dev.timer_mode === "wind_down"
@@ -3565,7 +3622,7 @@ class PassableScreenTimeCard extends LitElement {
               <div class="switch-title">Automated Downtime Schedules</div>
               <div class="switch-sub">
                 ${dev.in_schedule_window
-                  ? `Active now: ${dev.active_schedule_name || "Downtime"}${nextEv ? ` • unlocks ${nextEv.day} ${this._formatTime12(nextEv.time)}` : ""}`
+                  ? `Active now: ${dev.active_schedule_name || "Downtime"}${nextEv ? ` â€¢ unlocks ${nextEv.day} ${this._formatTime12(nextEv.time)}` : ""}`
                   : nextEv
                     ? `Next lockout: ${nextEv.rule_name} (${nextEv.day} ${this._formatTime12(nextEv.time)})`
                     : draft.schedule_enabled
@@ -3621,7 +3678,7 @@ class PassableScreenTimeCard extends LitElement {
                       />
                       <div class="rule-header-actions">
                         ${overnight
-                          ? html`<span class="zone-inline-chip info">🌙 Overnight</span>`
+                          ? html`<span class="zone-inline-chip info">ðŸŒ™ Overnight</span>`
                           : ""}
                         <button
                           type="button"
@@ -3645,9 +3702,9 @@ class PassableScreenTimeCard extends LitElement {
 
                     <div class="day-presets-row">
                       ${[
-                        { label: "Sun–Thu", days: ["sun", "mon", "tue", "wed", "thu"] },
-                        { label: "Mon–Fri", days: ["mon", "tue", "wed", "thu", "fri"] },
-                        { label: "Fri–Sat", days: ["fri", "sat"] },
+                        { label: "Sunâ€“Thu", days: ["sun", "mon", "tue", "wed", "thu"] },
+                        { label: "Monâ€“Fri", days: ["mon", "tue", "wed", "thu", "fri"] },
+                        { label: "Friâ€“Sat", days: ["fri", "sat"] },
                         { label: "Weekends", days: ["sat", "sun"] },
                         { label: "All", days: [...DAYS_LIST] },
                       ].map(
@@ -3824,7 +3881,7 @@ class PassableScreenTimeCard extends LitElement {
                         ? html`
                             <div class="two-col-grid">
                               <div class="field-group">
-                                <label class="field-label">Mon–Fri Limit (min)</label>
+                                <label class="field-label">Monâ€“Fri Limit (min)</label>
                                 <input
                                   type="number"
                                   min="15"
@@ -3839,7 +3896,7 @@ class PassableScreenTimeCard extends LitElement {
                                 />
                               </div>
                               <div class="field-group">
-                                <label class="field-label">Sat–Sun Limit (min)</label>
+                                <label class="field-label">Satâ€“Sun Limit (min)</label>
                                 <input
                                   type="number"
                                   min="15"
@@ -4073,7 +4130,7 @@ class PassableScreenTimeCard extends LitElement {
                             ? html`
                                 <div class="app-badges-row">
                                   ${apps.map(
-                                    (app) => html`<span class="app-badge">▶ ${app}</span>`
+                                    (app) => html`<span class="app-badge">â–¶ ${app}</span>`
                                   )}
                                 </div>
                               `
@@ -4128,7 +4185,7 @@ class PassableScreenTimeCard extends LitElement {
                     .map(
                       (c) => html`
                         <option value="${c.entity_id}">
-                          ${c.is_recommended ? "★ " : ""}${c.name} (${c.entity_id})
+                          ${c.is_recommended ? "â˜… " : ""}${c.name} (${c.entity_id})
                         </option>
                       `
                     )}
@@ -4532,7 +4589,7 @@ class PassableScreenTimeCard extends LitElement {
 
                 <div class="field-group">
                   <label class="field-label">
-                    ${security.has_pin ? "New PIN (leave blank to keep current)" : "Set 4–6 Digit PIN"}
+                    ${security.has_pin ? "New PIN (leave blank to keep current)" : "Set 4â€“6 Digit PIN"}
                   </label>
                   <input
                     type="password"
@@ -4541,7 +4598,7 @@ class PassableScreenTimeCard extends LitElement {
                     class="field-input"
                     .value=${this._secNewPin}
                     @input=${(e) => (this._secNewPin = e.target.value)}
-                    placeholder="4–6 digits"
+                    placeholder="4â€“6 digits"
                   />
                 </div>
 
@@ -4636,7 +4693,7 @@ class PassableScreenTimeCard extends LitElement {
               <div>
                 <h3>Screen Time Command Center</h3>
                 <div class="popup-header-sub">
-                  ${metrics.permittedCount}/${metrics.totalDevices} Permitted •
+                  ${metrics.permittedCount}/${metrics.totalDevices} Permitted â€¢
                   ${this._formatMins(metrics.totalMinutes)} today
                 </div>
               </div>
@@ -4742,7 +4799,7 @@ class PassableScreenTimeCard extends LitElement {
               `
             )}
             <button type="button" class="pin-key fn" @click=${() => this._backspacePin()}>
-              ⌫
+              âŒ«
             </button>
             <button type="button" class="pin-key" @click=${() => this._pressPinDigit("0")}>
               0
@@ -4827,7 +4884,7 @@ class PassableScreenTimeCard extends LitElement {
                 <div class="header-subtitle-row">
                   <p class="subtitle">
                     ${c.subtitle ||
-                    `${metrics.permittedCount}/${metrics.totalDevices} permitted • ${this._formatMins(metrics.totalMinutes)} today`}
+                    `${metrics.permittedCount}/${metrics.totalDevices} permitted â€¢ ${this._formatMins(metrics.totalMinutes)} today`}
                   </p>
                 </div>
               </div>
@@ -4905,7 +4962,7 @@ class PassableScreenTimeCard extends LitElement {
                                         this._activitySubTab = "setup";
                                         this._openModal("activity");
                                       }}
-                                    >Add Device →</button>`
+                                    >Add Device â†’</button>`
                                   : ""}
                               </div>
                             `}
@@ -5053,16 +5110,24 @@ class PassableScreenTimeCard extends LitElement {
       /* SUMMARY STRIP */
       .screen-time-summary-strip {
         display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 6px 10px;
-        padding: 7px 12px;
+        flex-direction: column;
+        gap: 6px;
+        padding: 7px 10px;
         border-radius: var(--m3-radius-inner);
         min-height: 40px;
         background: var(--m3-surface);
         border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
         box-sizing: border-box;
+      }
+      .summary-strip-main {
+        display: flex;
+        flex-wrap: nowrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        min-height: 30px;
+        min-width: 0;
+        width: 100%;
       }
       .screen-time-summary-strip.locked {
         background: color-mix(in srgb, var(--m3-warn) 12%, var(--m3-surface));
@@ -5080,12 +5145,65 @@ class PassableScreenTimeCard extends LitElement {
         background: color-mix(in srgb, var(--m3-info) 12%, var(--m3-surface));
         border-color: color-mix(in srgb, var(--m3-info) 32%, transparent);
       }
-      .summary-strip-left,
+      .summary-strip-left {
+        display: flex;
+        align-items: center;
+        flex-wrap: nowrap;
+        gap: 6px;
+        min-width: 0;
+        overflow: hidden;
+      }
       .summary-strip-right {
         display: flex;
         align-items: center;
+        flex-wrap: nowrap;
+        gap: 5px;
+        flex-shrink: 0;
+      }
+      .summary-alert-substrip {
+        display: flex;
         flex-wrap: wrap;
-        gap: 6px;
+        align-items: center;
+        gap: 5px;
+        padding-top: 6px;
+        margin-top: 1px;
+        border-top: 1px solid color-mix(in srgb, var(--m3-outline-variant) 42%, transparent);
+      }
+      .icon-circle-btn.master-lock-btn.locked {
+        background: color-mix(in srgb, var(--m3-warn) 16%, transparent);
+        border-color: color-mix(in srgb, var(--m3-warn) 40%, transparent);
+        color: var(--m3-warn);
+      }
+      .icon-circle-btn.badge-anchor { position: relative; overflow: visible; }
+      .icon-corner-badge {
+        position: absolute;
+        top: -4px;
+        right: -4px;
+        min-width: 17px;
+        height: 17px;
+        padding: 0 4px;
+        border-radius: var(--m3-radius-full);
+        font-size: 10.5px;
+        font-weight: 800;
+        line-height: 17px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 0 0 2px var(--m3-surface);
+        pointer-events: none;
+        z-index: 2;
+      }
+      .icon-corner-badge.danger { background: var(--m3-danger); color: var(--m3-on-error, #fff); }
+      .icon-corner-badge.warning { background: var(--m3-warn); color: var(--m3-on-surface, #111); }
+      .icon-corner-badge.info { background: var(--m3-info, var(--m3-primary)); color: var(--m3-on-primary, #fff); }
+      .icon-corner-badge.neutral { background: var(--m3-surface-highest); color: var(--m3-on-surface); }
+      .icon-corner-badge.narrow-fallback { display: none; }
+      @container (max-width: 420px) {
+        .strip-secondary-metric { display: none; }
+      }
+      @container (max-width: 340px) {
+        .zone-inline-chip.compact-inline { display: none; }
+        .icon-corner-badge.narrow-fallback { display: inline-flex; }
       }
       .summary-status-dot {
         width: 8px;
@@ -5645,9 +5763,10 @@ class PassableScreenTimeCard extends LitElement {
       .hero-zone-title-row {
         display: flex;
         align-items: center;
-        flex-wrap: wrap;
+        flex-wrap: nowrap;
         gap: 6px;
         min-width: 0;
+        overflow: hidden;
       }
       .hero-zone-title {
         font-family: var(--ha-font-family-heading, var(--font-family, inherit));
@@ -7519,10 +7638,10 @@ class PassableScreenTimeCardEditor extends LitElement {
                 );
               }}
             >
-              <option value="compact">Consolidated Hero Card — 1 Summary Tile (Wall Panel Recommended)</option>
-              <option value="dock">Wide Inline Dock — Summary + Horizontal Tiles (1 Row)</option>
-              <option value="strip">Minimal Single Bar — Ultra-Compact 1-Line Strip</option>
-              <option value="active">Active Only — Hide Idle / Off Devices</option>
+              <option value="compact">Consolidated Hero Card â€” 1 Summary Tile (Wall Panel Recommended)</option>
+              <option value="dock">Wide Inline Dock â€” Summary + Horizontal Tiles (1 Row)</option>
+              <option value="strip">Minimal Single Bar â€” Ultra-Compact 1-Line Strip</option>
+              <option value="active">Active Only â€” Hide Idle / Off Devices</option>
               <option value="tiles">Horizontal Device Tiles (Auto-Fit / Custom Columns)</option>
               <option value="rows">Stacked Device Rows (All Devices)</option>
               <option value="rings">Circular Progress Rings (All Devices)</option>
@@ -7565,6 +7684,21 @@ class PassableScreenTimeCardEditor extends LitElement {
             >
               <option value="expand">Expand Inline (Best for Phones)</option>
               <option value="popup">Open Popup (Best for Wall Dashboards)</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Alert Chips Layout</label>
+            <select
+              class="custom-select"
+              .value=${["auto", "strip", "compact", "badge"].includes(String(c.alert_layout || "auto").toLowerCase()) ? String(c.alert_layout || "auto").toLowerCase() : "auto"}
+              @change=${(ev) =>
+                this._updateConfig({ alert_layout: ev.target.value })}
+            >
+              <option value="auto">Auto (Follows Detail Mode)</option>
+              <option value="strip">Full-Width Alert Strip</option>
+              <option value="compact">Compact Priority Chip (+N)</option>
+              <option value="badge">Icon Corner Badge</option>
             </select>
           </div>
 

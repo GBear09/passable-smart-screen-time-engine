@@ -11,11 +11,18 @@ from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import selector
 import voluptuous as vol
 
+from .adapters import (
+    detect_device_type,
+    discover_nintendo_entities,
+    resolve_nintendo_device_name,
+)
 from .const import (
     CONF_DEVICES,
     CONF_GLOBAL_RESTRICTIONS,
     DEFAULT_DAILY_LIMIT,
+    DEVICE_TYPE_NINTENDO_SWITCH,
     DOMAIN,
+    NINTENDO_UNLOCK_MODE_SYNC_LIMIT,
 )
 from .storage import get_default_device_data
 
@@ -49,7 +56,7 @@ class PassableScreenTimeConfigFlow(
                     CONF_DEVICES, default=[]
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(
-                        domain=["media_player", "switch"],
+                        domain=["media_player", "switch", "number"],
                         multiple=True,
                     )
                 ),
@@ -118,14 +125,36 @@ class PassableScreenTimeOptionsFlow(config_entries.OptionsFlow):
             for entity_id in selected_entities:
                 if entity_id not in existing_targets:
                     dev_id = entity_id.split(".", 1)[-1]
+                    dev_type = detect_device_type(self.hass, entity_id)
+                    adapter_cfg: dict[str, Any] = {}
+                    if dev_type == DEVICE_TYPE_NINTENDO_SWITCH:
+                        adapter_cfg = {
+                            k: v
+                            for k, v in discover_nintendo_entities(
+                                self.hass, entity_id
+                            ).items()
+                            if v
+                        }
+                        adapter_cfg["nintendo_unlock_mode"] = (
+                            NINTENDO_UNLOCK_MODE_SYNC_LIMIT
+                        )
                     state_obj = self.hass.states.get(entity_id)
-                    name = (
+                    nintendo_name = (
+                        resolve_nintendo_device_name(self.hass, entity_id)
+                        if dev_type == DEVICE_TYPE_NINTENDO_SWITCH
+                        else None
+                    )
+                    name = nintendo_name or (
                         state_obj.attributes.get("friendly_name")
                         if state_obj
                         else dev_id.replace("_", " ").title()
                     )
                     payload = get_default_device_data(
-                        dev_id, entity_id, name=name
+                        dev_id,
+                        entity_id,
+                        name=name,
+                        device_type=dev_type,
+                        adapter_config=adapter_cfg,
                     )
                     await engine.storage.async_update_device(dev_id, payload)
 
@@ -173,7 +202,7 @@ class PassableScreenTimeOptionsFlow(config_entries.OptionsFlow):
                     CONF_DEVICES, default=current_entities
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(
-                        domain=["media_player", "switch"],
+                        domain=["media_player", "switch", "number"],
                         multiple=True,
                     )
                 ),

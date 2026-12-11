@@ -24,19 +24,30 @@ try:
 except ImportError:
     HAVE_RECORDER = False
 
+from .adapters import (
+    AdapterLockContext,
+    DeviceAdapter,
+    calculate_screen_time_from_states,
+    detect_device_type,
+    discover_nintendo_entities,
+    get_adapter,
+    is_entity_state_active,
+    normalize_device_type,
+    resolve_nintendo_device_name,
+)
 from .const import (
-    APP_MAPPINGS,
     CONF_DEVICES,
     CONF_GLOBAL_RESTRICTIONS,
     DAYS_OF_WEEK,
     DEFAULT_DAILY_LIMIT,
     DEFAULT_NOTIFICATION_COOLDOWN,
     DEVICE_TYPE_MEDIA_PLAYER,
-    DEVICE_TYPE_NETWORK_SWITCH,
+    DEVICE_TYPE_NINTENDO_SWITCH,
+    DEVICE_TYPE_PAUSE_SWITCH,
     DOMAIN,
     EVENT_LOCKOUT_ATTEMPT,
     EVENT_LOCKOUT_CLEARED,
-    IGNORED_APPS,
+    NINTENDO_UNLOCK_MODE_SYNC_LIMIT,
     REASON_DAILY_LIMIT,
     REASON_MANUAL,
     REASON_REST_OF_DAY,
@@ -310,85 +321,14 @@ def _calculate_screen_time_from_states(
     end_time: datetime,
     is_switch: bool = False,
 ) -> tuple[int, list[str], str]:
-    """Calculate total active minutes, apps used, and current active app from state history."""
-    start_utc = dt_util.as_utc(start_time)
-    end_utc = dt_util.as_utc(end_time)
-
-    if not states:
-        return 0, [], "None"
-
-    sorted_states = sorted(
+    """Backwards-compatible wrapper around adapters.telemetry.calculate_screen_time_from_states."""
+    return calculate_screen_time_from_states(
         states,
-        key=lambda s: dt_util.as_utc(s.last_changed)
-        if getattr(s, "last_changed", None)
-        else start_utc,
+        start_time,
+        end_time,
+        entity_domain="switch" if is_switch else "media_player",
+        invert_switch=is_switch,
     )
-
-    total_seconds = 0.0
-    apps_used: list[str] = []
-    active_app = "None"
-
-    for i, state in enumerate(sorted_states):
-        if is_switch:
-            is_active = state.state == "off"  # switch off = unpaused
-        else:
-            is_active = state.state not in [
-                "off",
-                "standby",
-                "unavailable",
-                "unknown",
-            ]
-
-        # Extract active application from media player attributes
-        if not is_switch and is_active and hasattr(state, "attributes"):
-            raw_app = (
-                state.attributes.get("app_id")
-                or state.attributes.get("app_name")
-                or state.attributes.get("source")
-            )
-            if raw_app:
-                raw_clean = str(raw_app).strip().lower()
-                mapped_name = APP_MAPPINGS.get(raw_clean)
-                if not mapped_name and raw_clean not in IGNORED_APPS:
-                    mapped_name = str(raw_app).title()
-                if mapped_name and mapped_name not in IGNORED_APPS:
-                    if mapped_name not in apps_used:
-                        apps_used.append(mapped_name)
-                    if i == len(sorted_states) - 1:
-                        active_app = mapped_name
-        elif i == len(sorted_states) - 1:
-            active_app = "None"
-
-        if not is_active:
-            continue
-
-        state_start = (
-            dt_util.as_utc(state.last_changed)
-            if getattr(state, "last_changed", None)
-            else start_utc
-        )
-        if state_start < start_utc:
-            state_start = start_utc
-
-        if i + 1 < len(sorted_states):
-            next_state = sorted_states[i + 1]
-            state_end = (
-                dt_util.as_utc(next_state.last_changed)
-                if getattr(next_state, "last_changed", None)
-                else end_utc
-            )
-        else:
-            state_end = end_utc
-
-        if state_end > end_utc:
-            state_end = end_utc
-
-        duration = (state_end - state_start).total_seconds()
-        if duration > 0:
-            total_seconds += duration
-
-    total_minutes = int(round(total_seconds / 60.0))
-    return total_minutes, apps_used, active_app
 
 
 class PassableScreenTimeEngine:
@@ -407,6 +347,7 @@ class PassableScreenTimeEngine:
         self._timer_unsubs: dict[str, CALLBACK_TYPE] = {}
         self._unsub_callbacks: list[CALLBACK_TYPE] = []
         self._device_state_listeners: list[CALLBACK_TYPE] = []
+        self._watched_entity_to_devices: dict[str, list[str]] = {}
         self._enforce_tasks: dict[str, asyncio.Task] = {}
         self._last_enforce_time: dict[str, float] = {}
         self._last_attempt_notify_time: dict[str, float] = {}
@@ -414,24 +355,69 @@ class PassableScreenTimeEngine:
         self._active_restrictions: set[str] = set()
         self._syncing_options: bool = False
 
+    def get_device_adapter(self, dev: dict[str, Any]) -> DeviceAdapter:
+        """Return the modular DeviceAdapter responsible for a managed device."""
+        return get_adapter(dev)
+
+    def _build_adapter_context(
+        self,
+        dev: dict[str, Any],
+        now_local: datetime | None = None,
+        reason: str | None = None,
+    ) -> AdapterLockContext:
+        """Build an AdapterLockContext describing active daily limits and timers."""
+        now_dt = now_local or dt_util.now()
+        eff_limit = compute_effective_daily_limit(dev, now_dt)
+        timer_mode: str | None = None
+        timer_rem_mins: float | None = None
+        expires_str = dev.get("timer_expires_at")
+        if expires_str:
+            expires_dt = dt_util.parse_datetime(expires_str)
+            if expires_dt:
+                rem_secs = (expires_dt - dt_util.utcnow()).total_seconds()
+                if rem_secs > 0:
+                    timer_mode = dev.get("timer_mode") or TIMER_MODE_UNLOCK
+                    timer_rem_mins = rem_secs / 60.0
+        return AdapterLockContext(
+            effective_daily_limit=eff_limit,
+            bonus_minutes_today=int(dev.get("bonus_minutes_today") or 0),
+            daily_limit_overridden_today=bool(
+                dev.get("daily_limit_overridden_today", False)
+            ),
+            timer_mode=timer_mode,
+            timer_remaining_minutes=timer_rem_mins,
+            reason=reason or dev.get("locked_reason"),
+        )
+
     def _is_device_active(
         self, state_str: str | None, dev_type: str = DEVICE_TYPE_MEDIA_PLAYER
     ) -> bool:
-        """Check if a state string represents an active device."""
+        """Legacy helper: check if a state string represents an active device."""
         if not state_str:
             return False
-        if dev_type == DEVICE_TYPE_NETWORK_SWITCH:
-            return state_str == "off"  # switch off = unpaused
-        return state_str not in ["off", "standby", "unavailable", "unknown"]
+        adapter = get_adapter(dev_type)
+        if adapter.device_type == DEVICE_TYPE_PAUSE_SWITCH:
+            return state_str == "off"
+        if adapter.device_type == DEVICE_TYPE_MEDIA_PLAYER:
+            return state_str not in ["off", "standby", "unavailable", "unknown"]
+        return state_str == "on"
 
     def _is_target_active(
         self, target: str, dev_type: str = DEVICE_TYPE_MEDIA_PLAYER
     ) -> bool:
-        """Check if target entity is currently active in Home Assistant."""
+        """Legacy helper: check if target entity is currently active."""
         state_obj = self.hass.states.get(target)
         if not state_obj:
             return False
         return self._is_device_active(state_obj.state, dev_type)
+
+    def is_device_in_use(self, dev: dict[str, Any]) -> bool:
+        """Check whether a managed device is currently active/in-use via its adapter."""
+        return self.get_device_adapter(dev).is_device_in_use(self.hass, dev)
+
+    def is_device_bypassed(self, dev: dict[str, Any]) -> bool:
+        """Check whether a locked device's hardware state violates its lockout."""
+        return self.get_device_adapter(dev).is_bypassed_while_locked(self.hass, dev)
 
     async def async_setup(self) -> None:
         """Initialize engine, restore timers, attach listeners and schedule evaluations."""
@@ -483,10 +469,7 @@ class PassableScreenTimeEngine:
         _LOGGER.info("Passable Screen Time Engine successfully initialized")
 
     async def async_reconcile_device_screen_time(self, device_id: str) -> None:
-        """Reconcile today's screen time and apps used for a device from HA recorder."""
-        if not HAVE_RECORDER or "recorder" not in self.hass.config.components:
-            return
-
+        """Reconcile today's screen time and apps used from native duration sensor or HA recorder."""
         dev = self.storage.get_device(device_id)
         if not dev:
             return
@@ -498,17 +481,39 @@ class PassableScreenTimeEngine:
                 async_dispatcher_send(self.hass, SIGNAL_DEVICE_UPDATED, device_id)
             return
 
+        now = dt_util.now()
+        adapter = self.get_device_adapter(dev)
+
+        # 1. Direct numeric duration sensor (e.g. Nintendo Switch used_screen_time or Companion App duration)
+        native_mins = adapter.get_native_screen_time_minutes(self.hass, dev)
+        if native_mins is not None:
+            today_str = now.strftime("%Y-%m-%d")
+            if (
+                dev.get("screen_time_today_minutes") != native_mins
+                or dev.get("screen_time_date") != today_str
+            ):
+                await self.storage.async_update_device(
+                    device_id,
+                    {
+                        "screen_time_today_minutes": native_mins,
+                        "screen_time_date": today_str,
+                    },
+                )
+                async_dispatcher_send(self.hass, SIGNAL_DEVICE_UPDATED, device_id)
+            return
+
+        if not HAVE_RECORDER or "recorder" not in self.hass.config.components:
+            return
+
         target = dev.get("screen_time_entity") or dev.get("target_entity")
         if not target:
             return
 
-        now = dt_util.now()
         start_of_day = dt_util.start_of_local_day(now)
-        dev_type = dev.get("device_type", DEVICE_TYPE_MEDIA_PLAYER)
-        is_switch = (
-            target.startswith("switch.") or target.startswith("binary_sensor.")
-            if dev.get("screen_time_entity")
-            else dev_type == DEVICE_TYPE_NETWORK_SWITCH
+        entity_domain = target.split(".", 1)[0] if "." in target else "media_player"
+        invert_switch = (
+            not dev.get("screen_time_entity")
+            and adapter.invert_target_for_recorder
         )
 
         def _fetch_states():
@@ -534,8 +539,12 @@ class PassableScreenTimeEngine:
                     states = [current_state]
 
             if states:
-                minutes, apps, active_app = _calculate_screen_time_from_states(
-                    states, start_of_day, now, is_switch=is_switch
+                minutes, apps, active_app = calculate_screen_time_from_states(
+                    states,
+                    start_of_day,
+                    now,
+                    entity_domain=entity_domain,
+                    invert_switch=invert_switch,
                 )
                 current_mins = dev.get("screen_time_today_minutes", 0)
                 reconciled_mins = max(current_mins, minutes)
@@ -613,38 +622,25 @@ class PassableScreenTimeEngine:
                 _LOGGER.error("Failed to restore timer for %s: %s", dev_id, err)
 
     def async_rebuild_device_listeners(self) -> None:
-        """Attach state change listeners to target entities, screen_time_entities, and global restrictions."""
+        """Attach state change listeners to all adapter-watched entities and global restrictions."""
         for unsub in self._device_state_listeners:
             unsub()
         self._device_state_listeners.clear()
+        self._watched_entity_to_devices.clear()
 
         devices = self.storage.get_all_devices()
-        target_entities = [
-            d.get("target_entity")
-            for d in devices.values()
-            if d.get("target_entity")
-        ]
+        for dev_id, dev in devices.items():
+            adapter = self.get_device_adapter(dev)
+            for ent_id in adapter.get_watched_entities(dev):
+                if ent_id:
+                    self._watched_entity_to_devices.setdefault(ent_id, []).append(dev_id)
 
-        if target_entities:
+        watched_entities = list(self._watched_entity_to_devices.keys())
+        if watched_entities:
             unsub = async_track_state_change_event(
-                self.hass, target_entities, self._async_handle_device_state_change
+                self.hass, watched_entities, self._async_handle_device_state_change
             )
             self._device_state_listeners.append(unsub)
-
-        extra_st_entities = [
-            d.get("screen_time_entity")
-            for d in devices.values()
-            if d.get("screen_time_entity") and d.get("screen_time_entity") not in target_entities
-        ]
-        if extra_st_entities:
-            @callback
-            def _handle_st_change(event: Any) -> None:
-                async_dispatcher_send(self.hass, SIGNAL_ENGINE_UPDATED)
-
-            unsub_st = async_track_state_change_event(
-                self.hass, extra_st_entities, _handle_st_change
-            )
-            self._device_state_listeners.append(unsub_st)
 
         # Track global household restrictions (e.g. potty request)
         restriction_entities = [
@@ -775,6 +771,7 @@ class PassableScreenTimeEngine:
                         "active_schedule_name": None,
                     },
                 )
+                await self.async_sync_device_limits(device_id)
         elif mode == TIMER_MODE_LOCK:
             await self.async_set_device_lockout(
                 device_id,
@@ -836,6 +833,7 @@ class PassableScreenTimeEngine:
         self._timer_unsubs[device_id] = async_track_point_in_time(
             self.hass, _timer_expired, new_expires
         )
+        await self.async_sync_device_limits(device_id)
         async_dispatcher_send(self.hass, SIGNAL_DEVICE_UPDATED, device_id)
         async_dispatcher_send(self.hass, SIGNAL_ENGINE_UPDATED)
         return True
@@ -1006,12 +1004,37 @@ class PassableScreenTimeEngine:
                         "tag": f"screen_time_attempt_{device_id}",
                     },
                 )
-            dev_type = dev.get("device_type", DEVICE_TYPE_MEDIA_PLAYER)
-            if power_on or dev_type == DEVICE_TYPE_NETWORK_SWITCH:
-                await self._async_enforce_device_unlocked(device_id)
+            adapter = self.get_device_adapter(dev)
+            if power_on or adapter.default_auto_unlock_hardware:
+                await self._async_enforce_device_unlocked(device_id, power_on=power_on)
 
         async_dispatcher_send(self.hass, SIGNAL_DEVICE_UPDATED, device_id)
         async_dispatcher_send(self.hass, SIGNAL_ENGINE_UPDATED)
+
+    async def async_sync_device_limits(self, device_id: str) -> None:
+        """Synchronize daily limits, bonus minutes, or active timer to hardware if supported."""
+        dev = self.storage.get_device(device_id)
+        if not dev or dev.get("locked", False):
+            return
+        adapter = self.get_device_adapter(dev)
+        ctx = self._build_adapter_context(dev)
+        try:
+            await adapter.async_sync_limits(self.hass, dev, ctx)
+        except Exception as err:
+            _LOGGER.warning(
+                "Failed to sync limits for %s (%s): %s",
+                device_id,
+                adapter.device_type,
+                err,
+            )
+
+    async def async_toggle_device_power(self, device_id: str) -> bool:
+        """Toggle device power/pause via its adapter if supported."""
+        dev = self.storage.get_device(device_id)
+        if not dev:
+            return False
+        adapter = self.get_device_adapter(dev)
+        return await adapter.async_toggle_power(self.hass, dev)
 
     async def async_adjust_bonus_time(
         self, device_id: str, delta_minutes: int = 15, reset: bool = False
@@ -1049,6 +1072,8 @@ class PassableScreenTimeEngine:
                 device_id, locked=False, power_on=False, by_schedule=False
             )
         else:
+            if not updated_dev.get("locked", False):
+                await self.async_sync_device_limits(device_id)
             async_dispatcher_send(self.hass, SIGNAL_DEVICE_UPDATED, device_id)
             async_dispatcher_send(self.hass, SIGNAL_ENGINE_UPDATED)
 
@@ -1086,8 +1111,11 @@ class PassableScreenTimeEngine:
                 prev_task.cancel()
 
         dev = self.storage.get_device(device_id)
-        target = dev.get("target_entity")
-        if not target or not self.hass.states.get(target):
+        if not dev:
+            return
+        adapter = self.get_device_adapter(dev)
+        watched = adapter.get_watched_entities(dev)
+        if not any(self.hass.states.get(e) for e in watched):
             return
 
         task = self.hass.async_create_task(
@@ -1096,22 +1124,18 @@ class PassableScreenTimeEngine:
         self._enforce_tasks[device_id] = task
 
     async def _async_enforce_device_locked_loop(self, device_id: str) -> None:
-        """Enforce lockout with persistent retry loop against rapid power cycling."""
+        """Enforce lockout with adapter-tuned retry loop against rapid power cycling or drift."""
         dev = self.storage.get_device(device_id)
-        target = dev.get("target_entity")
-        dev_type = dev.get("device_type", DEVICE_TYPE_MEDIA_PLAYER)
+        if not dev:
+            return
+        adapter = self.get_device_adapter(dev)
 
-        if not target:
+        if not adapter.is_bypassed_while_locked(self.hass, dev):
             return
 
-        service_domain = "switch" if dev_type == DEVICE_TYPE_NETWORK_SWITCH else "media_player"
-        service_action = "turn_on" if dev_type == DEVICE_TYPE_NETWORK_SWITCH else "turn_off"
-
-        if not self._is_target_active(target, dev_type):
-            return
-
-        max_attempts = 10
-        delay_seconds = 8.0
+        max_attempts = max(1, int(adapter.enforce_max_attempts))
+        delay_seconds = float(adapter.enforce_retry_delay)
+        verify_delay = float(adapter.enforce_verify_delay)
 
         try:
             for attempt in range(1, max_attempts + 1):
@@ -1119,15 +1143,14 @@ class PassableScreenTimeEngine:
                 if not current_dev or not current_dev.get("locked", False):
                     break
 
-                if self._is_target_active(target, dev_type):
+                adapter = self.get_device_adapter(current_dev)
+                if adapter.is_bypassed_while_locked(self.hass, current_dev):
                     _LOGGER.info(
-                        "Lockout enforcement attempt %s/%s for %s (%s: %s.%s)",
+                        "Lockout enforcement attempt %s/%s for %s (adapter=%s)",
                         attempt,
                         max_attempts,
                         device_id,
-                        target,
-                        service_domain,
-                        service_action,
+                        adapter.device_type,
                     )
                     try:
                         loop = asyncio.get_running_loop()
@@ -1136,18 +1159,21 @@ class PassableScreenTimeEngine:
                         pass
 
                     try:
-                        await self.hass.services.async_call(
-                            service_domain,
-                            service_action,
-                            {"entity_id": target},
-                            blocking=True,
+                        ctx = self._build_adapter_context(current_dev)
+                        cfg_updates = await adapter.async_lock(
+                            self.hass, current_dev, context=ctx
                         )
+                        if cfg_updates:
+                            merged_cfg = dict(current_dev.get("adapter_config") or {})
+                            merged_cfg.update(cfg_updates)
+                            await self.storage.async_update_device(
+                                device_id, {"adapter_config": merged_cfg}
+                            )
                     except Exception as err:
                         _LOGGER.warning(
-                            "Failed to call %s.%s on %s during enforcement: %s",
-                            service_domain,
-                            service_action,
-                            target,
+                            "Failed to enforce lockout via adapter '%s' on %s: %s",
+                            adapter.device_type,
+                            device_id,
                             err,
                         )
 
@@ -1157,12 +1183,12 @@ class PassableScreenTimeEngine:
                 if not current_dev or not current_dev.get("locked", False):
                     break
 
-                if not self._is_target_active(target, dev_type):
-                    await asyncio.sleep(2.0)
+                if not adapter.is_bypassed_while_locked(self.hass, current_dev):
+                    await asyncio.sleep(verify_delay)
                     current_dev = self.storage.get_device(device_id)
                     if not current_dev or not current_dev.get("locked", False):
                         break
-                    if not self._is_target_active(target, dev_type):
+                    if not adapter.is_bypassed_while_locked(self.hass, current_dev):
                         break
         except asyncio.CancelledError:
             raise
@@ -1177,27 +1203,36 @@ class PassableScreenTimeEngine:
             if current_task and self._enforce_tasks.get(device_id) is current_task:
                 self._enforce_tasks.pop(device_id, None)
 
-    async def _async_enforce_device_unlocked(self, device_id: str) -> None:
-        """Restore device access and optionally turn ON."""
+    async def _async_enforce_device_unlocked(
+        self, device_id: str, power_on: bool = False
+    ) -> None:
+        """Restore device access via its adapter and optionally power ON."""
         if device_id in self._enforce_tasks:
             task = self._enforce_tasks.pop(device_id)
             if not task.done():
                 task.cancel()
 
         dev = self.storage.get_device(device_id)
-        target = dev.get("target_entity")
-        dev_type = dev.get("device_type", DEVICE_TYPE_MEDIA_PLAYER)
-
-        if not target or not self.hass.states.get(target):
+        if not dev:
             return
-
-        if dev_type == DEVICE_TYPE_NETWORK_SWITCH:
-            await self.hass.services.async_call(
-                "switch", "turn_off", {"entity_id": target}
+        adapter = self.get_device_adapter(dev)
+        ctx = self._build_adapter_context(dev)
+        try:
+            cfg_updates = await adapter.async_unlock(
+                self.hass, dev, power_on=power_on, context=ctx
             )
-        else:
-            await self.hass.services.async_call(
-                "media_player", "turn_on", {"entity_id": target}
+            if cfg_updates:
+                merged_cfg = dict(dev.get("adapter_config") or {})
+                merged_cfg.update(cfg_updates)
+                await self.storage.async_update_device(
+                    device_id, {"adapter_config": merged_cfg}
+                )
+        except Exception as err:
+            _LOGGER.warning(
+                "Failed to unlock %s via adapter '%s': %s",
+                device_id,
+                adapter.device_type,
+                err,
             )
 
     # =========================================================================
@@ -1354,19 +1389,39 @@ class PassableScreenTimeEngine:
         name: str | None = None,
         icon: str | None = None,
         device_category: str | None = None,
+        device_type: str | None = None,
+        adapter_config: dict[str, Any] | None = None,
         track_screen_time: bool | None = None,
         daily_limit_enabled: bool | None = None,
         daily_limit_minutes: int | None = None,
         screen_time_entity: str | None = None,
     ) -> dict[str, Any]:
-        """Onboard a new media_player or switch device from the frontend card."""
+        """Onboard a new media_player, switch, or Nintendo Switch device from the frontend card."""
         dev_id = target_entity.split(".", 1)[-1]
         existing = self.storage.get_device(dev_id)
         if existing:
             return existing
 
+        resolved_type = normalize_device_type(
+            device_type or detect_device_type(self.hass, target_entity)
+        )
+        merged_adapter_cfg: dict[str, Any] = dict(adapter_config or {})
+        if resolved_type == DEVICE_TYPE_NINTENDO_SWITCH:
+            discovered = discover_nintendo_entities(self.hass, target_entity)
+            for k, v in discovered.items():
+                if v and not merged_adapter_cfg.get(k):
+                    merged_adapter_cfg[k] = v
+            merged_adapter_cfg.setdefault(
+                "nintendo_unlock_mode", NINTENDO_UNLOCK_MODE_SYNC_LIMIT
+            )
+
         state_obj = self.hass.states.get(target_entity)
-        resolved_name = name or (
+        nintendo_clean_name = (
+            resolve_nintendo_device_name(self.hass, target_entity)
+            if resolved_type == DEVICE_TYPE_NINTENDO_SWITCH
+            else None
+        )
+        resolved_name = name or nintendo_clean_name or (
             state_obj.attributes.get("friendly_name")
             if state_obj and state_obj.attributes.get("friendly_name")
             else dev_id.replace("_", " ").title()
@@ -1377,6 +1432,8 @@ class PassableScreenTimeEngine:
             name=resolved_name,
             icon=icon,
             device_category=device_category,
+            device_type=resolved_type,
+            adapter_config=merged_adapter_cfg,
         )
         if track_screen_time is not None:
             payload["track_screen_time"] = bool(track_screen_time)
@@ -1494,110 +1551,149 @@ class PassableScreenTimeEngine:
 
     @callback
     def _async_handle_device_state_change(self, event: Any) -> None:
-        """Intercept device state changes for bypass prevention and app tracking."""
-        target_entity = event.data.get("entity_id")
+        """Intercept watched entity state changes for bypass prevention, native telemetry, and app tracking."""
+        changed_entity = event.data.get("entity_id")
         old_state = event.data.get("old_state")
         new_state = event.data.get("new_state")
-        if not new_state:
+        if not changed_entity or not new_state:
             return
 
-        device_id = None
-        dev_data = None
-        for did, d in self.storage.get_all_devices().items():
-            if d.get("target_entity") == target_entity:
-                device_id = did
-                dev_data = d
-                break
-
-        if not device_id or not dev_data:
+        device_ids = self._watched_entity_to_devices.get(changed_entity)
+        if not device_ids:
+            device_ids = [
+                did
+                for did, d in self.storage.get_all_devices().items()
+                if d.get("target_entity") == changed_entity
+            ]
+        if not device_ids:
             return
 
-        is_locked = dev_data.get("locked", False)
-        dev_type = dev_data.get("device_type", DEVICE_TYPE_MEDIA_PLAYER)
-        is_active = self._is_device_active(new_state.state, dev_type)
-        was_active = (
-            self._is_device_active(old_state.state, dev_type)
-            if old_state
-            else False
-        )
+        state_changed = not old_state or old_state.state != new_state.state
+        now_local = dt_util.now()
 
-        if is_locked and is_active:
-            now_ts = 0.0
-            try:
-                now_ts = asyncio.get_running_loop().time()
-            except RuntimeError:
-                pass
-            last_ts = self._last_enforce_time.get(device_id, 0.0)
-            task = self._enforce_tasks.get(device_id)
+        for device_id in device_ids:
+            dev_data = self.storage.get_device(device_id)
+            if not dev_data:
+                continue
 
-            if task and not task.done():
-                pass
-            elif (now_ts - last_ts) < 6.0:
-                pass
-            elif was_active and old_state and old_state.state == new_state.state:
-                pass
-            else:
-                _LOGGER.warning(
-                    "Unauthorized active state (%s) detected on locked device %s. Enforcing lockout.",
-                    new_state.state,
-                    device_id,
-                )
-                self.hass.async_create_task(
-                    self._async_enforce_device_locked(device_id)
-                )
-                self._maybe_fire_lockout_attempt_event(
-                    device_id, dev_data, new_state.state, now_ts
-                )
+            adapter = self.get_device_adapter(dev_data)
+            is_locked = bool(dev_data.get("locked", False))
 
-        # Track Active Streaming App
-        if is_active and dev_type == DEVICE_TYPE_MEDIA_PLAYER:
-            raw_app = (
-                new_state.attributes.get("app_id")
-                or new_state.attributes.get("app_name")
-                or new_state.attributes.get("source")
-            )
-            if raw_app:
-                raw_clean = str(raw_app).strip().lower()
-                mapped_name = APP_MAPPINGS.get(raw_clean)
-                if not mapped_name and raw_clean not in IGNORED_APPS:
-                    mapped_name = str(raw_app).title()
+            # 1. Native duration sensor telemetry sync (e.g., Nintendo Switch used_screen_time)
+            native_mins: int | None = None
+            if dev_data.get("track_screen_time", True):
+                native_mins = adapter.get_native_screen_time_minutes(self.hass, dev_data)
+                if native_mins is not None:
+                    today_str = now_local.strftime("%Y-%m-%d")
+                    if (
+                        dev_data.get("screen_time_today_minutes") != native_mins
+                        or dev_data.get("screen_time_date") != today_str
+                    ):
+                        dev_data["screen_time_today_minutes"] = native_mins
+                        dev_data["screen_time_date"] = today_str
+                        self.hass.async_create_task(self.storage.async_save())
+                        async_dispatcher_send(self.hass, SIGNAL_DEVICE_UPDATED, device_id)
 
-                if mapped_name and mapped_name not in IGNORED_APPS:
+                    has_allowing_timer = self._has_active_timer(dev_data) and (
+                        (dev_data.get("timer_mode") or TIMER_MODE_UNLOCK)
+                        in (TIMER_MODE_UNLOCK, TIMER_MODE_WIND_DOWN)
+                    )
+                    eff_limit = compute_effective_daily_limit(dev_data, now_local)
+                    if (
+                        eff_limit is not None
+                        and not dev_data.get("daily_limit_overridden_today", False)
+                        and not has_allowing_timer
+                        and native_mins >= eff_limit
+                        and not is_locked
+                    ):
+                        _LOGGER.info(
+                            "Daily screen time limit reached via native sensor for %s (%s/%s mins). Locking.",
+                            device_id,
+                            native_mins,
+                            eff_limit,
+                        )
+                        self.hass.async_create_task(
+                            self.async_set_device_lockout(
+                                device_id, locked=True, reason=REASON_DAILY_LIMIT
+                            )
+                        )
+
+            # 2. Anti-bypass detection when device is locked
+            if is_locked and adapter.is_bypassed_while_locked(self.hass, dev_data):
+                now_ts = 0.0
+                try:
+                    now_ts = asyncio.get_running_loop().time()
+                except RuntimeError:
+                    pass
+                last_ts = self._last_enforce_time.get(device_id, 0.0)
+                task = self._enforce_tasks.get(device_id)
+
+                if task and not task.done():
+                    pass
+                elif (now_ts - last_ts) < float(adapter.enforce_debounce_seconds):
+                    pass
+                elif not state_changed:
+                    pass
+                else:
+                    _LOGGER.warning(
+                        "Unauthorized state (%s=%s) detected on locked device %s (%s). Enforcing lockout.",
+                        changed_entity,
+                        new_state.state,
+                        device_id,
+                        adapter.device_type,
+                    )
+                    self.hass.async_create_task(
+                        self._async_enforce_device_locked(device_id)
+                    )
+                    self._maybe_fire_lockout_attempt_event(
+                        device_id,
+                        dev_data,
+                        new_state.state,
+                        now_ts,
+                        grace_seconds=float(adapter.enforce_post_lock_grace_seconds),
+                    )
+
+            # 3. Track Active Streaming App (media_player adapter)
+            if adapter.get_capabilities(dev_data).get("supports_apps"):
+                mapped_name = adapter.get_active_app(self.hass, dev_data) or "None"
+                if mapped_name != "None":
                     apps_used = list(dev_data.get("apps_used_today", []))
+                    changed_app = mapped_name != dev_data.get("active_app")
                     if mapped_name not in apps_used:
                         apps_used.append(mapped_name)
-
+                        changed_app = True
+                    if changed_app:
+                        self.hass.async_create_task(
+                            self.storage.async_update_device(
+                                device_id,
+                                {
+                                    "active_app": mapped_name,
+                                    "apps_used_today": apps_used,
+                                },
+                            )
+                        )
+                        async_dispatcher_send(
+                            self.hass, SIGNAL_DEVICE_UPDATED, device_id
+                        )
+                elif dev_data.get("active_app") != "None":
                     self.hass.async_create_task(
                         self.storage.async_update_device(
-                            device_id,
-                            {
-                                "active_app": mapped_name,
-                                "apps_used_today": apps_used,
-                            },
+                            device_id, {"active_app": "None"}
                         )
                     )
                     async_dispatcher_send(
                         self.hass, SIGNAL_DEVICE_UPDATED, device_id
                     )
-        elif not is_active:
-            if dev_data.get("active_app") != "None":
-                self.hass.async_create_task(
-                    self.storage.async_update_device(
-                        device_id, {"active_app": "None"}
-                    )
-                )
-                async_dispatcher_send(
-                    self.hass, SIGNAL_DEVICE_UPDATED, device_id
-                )
+
+            # 4. Recorder reconciliation for state-duration devices
+            if dev_data.get("track_screen_time", True) and native_mins is None:
+                async def _delayed_reconcile(did: str = device_id) -> None:
+                    await asyncio.sleep(2.0)
+                    await self.async_reconcile_device_screen_time(did)
+
+                self.hass.async_create_task(_delayed_reconcile())
 
         async_dispatcher_send(self.hass, SIGNAL_ENGINE_UPDATED)
-
-        if dev_data.get("track_screen_time", True):
-            async def _delayed_reconcile() -> None:
-                await asyncio.sleep(2.0)
-                await self.async_reconcile_device_screen_time(device_id)
-
-            self.hass.async_create_task(_delayed_reconcile())
 
     def _maybe_fire_lockout_attempt_event(
         self,
@@ -1605,6 +1701,7 @@ class PassableScreenTimeEngine:
         dev_data: dict[str, Any],
         detected_state: str,
         now_ts: float,
+        grace_seconds: float = 15.0,
     ) -> None:
         """Emit a rate-limited HA event when a locked device is turned on."""
         notif = self.storage.get_notification_settings()
@@ -1613,9 +1710,9 @@ class PassableScreenTimeEngine:
         if not dev_data.get("notify_on_lockout_attempt", True):
             return
 
-        # Suppress false-positive alerts while a device finishes powering off right after locking
+        # Suppress false-positive alerts while a device finishes powering off / syncing right after locking
         last_lock_ts = self._last_lock_time.get(device_id, -1e9)
-        if (now_ts - last_lock_ts) < 15.0:
+        if (now_ts - last_lock_ts) < grace_seconds:
             return
 
         dashboard_mirror = bool(notif.get("dashboard_mirror", False))
@@ -1686,26 +1783,23 @@ class PassableScreenTimeEngine:
 
     @callback
     def _async_minute_check(self, now: datetime) -> None:
-        """Every minute: accumulate screen time minutes and evaluate schedules."""
+        """Every minute: verify lockout enforcement, accumulate/sync screen time, and evaluate schedules."""
         devices = self.storage.get_all_devices()
         has_updates = False
         now_local = dt_util.now()
 
         for dev_id, dev in list(devices.items()):
-            target_ent = dev.get("target_entity")
-            dev_type = dev.get("device_type", DEVICE_TYPE_MEDIA_PLAYER)
+            adapter = self.get_device_adapter(dev)
 
-            if (
-                dev.get("locked", False)
-                and target_ent
-                and self._is_target_active(target_ent, dev_type)
+            if dev.get("locked", False) and adapter.is_bypassed_while_locked(
+                self.hass, dev
             ):
                 task = self._enforce_tasks.get(dev_id)
                 if not task or task.done():
                     _LOGGER.warning(
-                        "Watchdog: Device %s is locked but detected active (%s). Re-enforcing lockout.",
+                        "Watchdog: Device %s (%s) is locked but detected bypassed. Re-enforcing lockout.",
                         dev_id,
-                        target_ent,
+                        adapter.device_type,
                     )
                     self.hass.async_create_task(
                         self._async_enforce_device_locked(dev_id)
@@ -1714,37 +1808,44 @@ class PassableScreenTimeEngine:
             if not dev.get("track_screen_time", True):
                 continue
 
-            target = dev.get("screen_time_entity") or dev.get("target_entity")
-            if not target:
-                continue
-
-            state_obj = self.hass.states.get(target)
-            if not state_obj:
-                continue
-
-            is_switch = (
-                target.startswith("switch.") or target.startswith("binary_sensor.")
-                if dev.get("screen_time_entity")
-                else dev_type == DEVICE_TYPE_NETWORK_SWITCH
-            )
-            is_active = (
-                state_obj.state in ["on", "active"]
-                if is_switch and dev.get("screen_time_entity")
-                else (
-                    state_obj.state == "off"
-                    if is_switch
-                    else state_obj.state
-                    not in ["off", "standby", "unavailable", "unknown"]
+            new_mins: int | None = None
+            native_mins = adapter.get_native_screen_time_minutes(self.hass, dev)
+            if native_mins is not None:
+                if (
+                    dev.get("screen_time_today_minutes") != native_mins
+                    or dev.get("screen_time_date") != now_local.strftime("%Y-%m-%d")
+                ):
+                    dev["screen_time_today_minutes"] = native_mins
+                    dev["screen_time_date"] = now_local.strftime("%Y-%m-%d")
+                    has_updates = True
+                new_mins = native_mins
+            else:
+                target = dev.get("screen_time_entity") or dev.get("target_entity")
+                if not target:
+                    continue
+                state_obj = self.hass.states.get(target)
+                if not state_obj:
+                    continue
+                entity_domain = (
+                    target.split(".", 1)[0] if "." in target else "media_player"
                 )
-            )
+                invert_switch = (
+                    not dev.get("screen_time_entity")
+                    and adapter.invert_target_for_recorder
+                )
+                is_active = is_entity_state_active(
+                    state_obj.state,
+                    entity_domain=entity_domain,
+                    invert_switch=invert_switch,
+                )
+                if is_active:
+                    current_mins = dev.get("screen_time_today_minutes", 0)
+                    new_mins = current_mins + 1
+                    dev["screen_time_today_minutes"] = new_mins
+                    dev["screen_time_date"] = now_local.strftime("%Y-%m-%d")
+                    has_updates = True
 
-            if is_active:
-                current_mins = dev.get("screen_time_today_minutes", 0)
-                new_mins = current_mins + 1
-                dev["screen_time_today_minutes"] = new_mins
-                dev["screen_time_date"] = now_local.strftime("%Y-%m-%d")
-                has_updates = True
-
+            if new_mins is not None:
                 # Check daily limit auto-lockout (skip if unlock/wind_down timer or parent override active)
                 has_allowing_timer = self._has_active_timer(dev) and (
                     (dev.get("timer_mode") or TIMER_MODE_UNLOCK)

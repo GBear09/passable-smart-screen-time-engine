@@ -6,7 +6,7 @@
  * Version 2.0.0 - Passable Suite Summary Card + Inline Quick-Drawer + 4-Tab Command Center
  */
 
-const CARD_VERSION = "2.8.1";
+const CARD_VERSION = "2.9.0";
 const ENGINE_DOMAIN = "passable_smart_screen_time_engine";
 
 const LitElement = Object.getPrototypeOf(
@@ -49,6 +49,47 @@ const DEVICE_CATEGORY_OPTIONS = [
   { id: "gaming", label: "Gaming", icon: "mdi:controller" },
   { id: "network", label: "Wi-Fi", icon: "mdi:wifi-lock" },
   { id: "other", label: "Other", icon: "mdi:devices" },
+];
+
+const DEFAULT_ADAPTER_TYPES = [
+  {
+    id: "media_player",
+    label: "Media Player / Smart TV",
+    description: "Turns off media_player when locked; optionally powers on when unlocked.",
+    default_category: "tv",
+    default_icon: "mdi:television",
+    default_track_screen_time: true,
+  },
+  {
+    id: "pause_switch",
+    label: "Wi-Fi / Pause Switch (ON = Locked)",
+    description: "Turns switch ON to pause/block access (e.g. eero Wi-Fi Pause) and OFF to restore.",
+    default_category: "network",
+    default_icon: "mdi:wifi-lock",
+    default_track_screen_time: false,
+  },
+  {
+    id: "power_switch",
+    label: "Power / Allow Switch (OFF = Locked)",
+    description: "Turns switch OFF to lock/cut power (smart plug or allow-switch) and ON to enable.",
+    default_category: "other",
+    default_icon: "mdi:power-plug",
+    default_track_screen_time: true,
+  },
+  {
+    id: "nintendo_switch",
+    label: "Nintendo Switch Parental Controls",
+    description: "Enables Suspend Software and sets Max Screentime Today to 0 min to lock immediately.",
+    default_category: "gaming",
+    default_icon: "mdi:nintendo-switch",
+    default_track_screen_time: true,
+  },
+];
+
+const NINTENDO_UNLOCK_MODE_OPTIONS = [
+  { id: "sync_limit", label: "Sync with Daily Limit (or Unlimited when off)" },
+  { id: "unlimited", label: "Always Unlimited (-1) when unlocked" },
+  { id: "restore_previous", label: "Restore previous limit before lock" },
 ];
 
 const SCHEDULE_TEMPLATES = [
@@ -147,6 +188,8 @@ class PassableScreenTimeCard extends LitElement {
       _addDevEntity: { state: true },
       _addDevName: { state: true },
       _addDevCategory: { state: true },
+      _addDevType: { state: true },
+      _addDevAdapterConfig: { state: true },
       _addDevTrack: { state: true },
       _addDevSensor: { state: true },
       _manageExpandedId: { state: true },
@@ -205,6 +248,8 @@ class PassableScreenTimeCard extends LitElement {
     this._addDevEntity = "";
     this._addDevName = "";
     this._addDevCategory = "tv";
+    this._addDevType = "media_player";
+    this._addDevAdapterConfig = {};
     this._addDevTrack = true;
     this._addDevSensor = "";
     this._manageExpandedId = null;
@@ -460,6 +505,11 @@ class PassableScreenTimeCard extends LitElement {
     for (const dev of Object.values(devices)) {
       if (dev.target_entity) watched.add(dev.target_entity);
       if (dev.screen_time_entity) watched.add(dev.screen_time_entity);
+      if (Array.isArray(dev.watched_entities)) {
+        for (const w of dev.watched_entities) {
+          if (w) watched.add(w);
+        }
+      }
     }
     const restrictions = this._wsData?.global_restrictions || [];
     for (const r of restrictions) {
@@ -763,24 +813,78 @@ class PassableScreenTimeCard extends LitElement {
     return Math.max(4, Math.min(100, Math.round((ms / totalMs) * 100)));
   }
 
+  _getAdapterTypes() {
+    return Array.isArray(this._wsData?.adapter_types) && this._wsData.adapter_types.length
+      ? this._wsData.adapter_types
+      : DEFAULT_ADAPTER_TYPES;
+  }
+
+  _getAdapterCaps(dev) {
+    if (dev?.adapter_capabilities) return dev.adapter_capabilities;
+    const dtype = dev?.device_type || "media_player";
+    if (dtype === "nintendo_switch") {
+      return {
+        supports_power_toggle: false,
+        power_toggle_label: "",
+        active_label: "Playing",
+        inactive_label: "Playable",
+        locked_hardware_label: "Suspended",
+      };
+    }
+    if (dtype === "pause_switch" || dtype === "network_switch") {
+      return {
+        supports_power_toggle: true,
+        power_toggle_label: "Toggle Wi-Fi Pause",
+        active_label: "Wi-Fi On",
+        inactive_label: "Paused",
+        locked_hardware_label: "Wi-Fi Paused",
+      };
+    }
+    if (dtype === "power_switch") {
+      return {
+        supports_power_toggle: true,
+        power_toggle_label: "Toggle Power",
+        active_label: "On",
+        inactive_label: "Off",
+        locked_hardware_label: "Powered Off",
+      };
+    }
+    return {
+      supports_power_toggle: true,
+      power_toggle_label: "Toggle Power",
+      active_label: "On",
+      inactive_label: "Off",
+      locked_hardware_label: "Turned Off",
+    };
+  }
+
   _getDeviceIcon(dev) {
     if (dev?.icon) return dev.icon;
+    if (dev?.device_type === "nintendo_switch") return "mdi:nintendo-switch";
+    if (dev?.device_type === "power_switch") return "mdi:power-plug";
     const cat = dev?.device_category;
     if (cat === "tablet") return "mdi:tablet-ipad";
     if (cat === "gaming") return "mdi:controller";
     if (cat === "network") return "mdi:wifi-lock";
     if (cat === "other") return "mdi:devices";
-    return dev?.device_type === "network_switch"
-      ? "mdi:tablet-ipad"
+    return dev?.device_type === "pause_switch" || dev?.device_type === "network_switch"
+      ? "mdi:wifi-lock"
       : "mdi:television";
   }
 
   _isTargetActive(dev) {
     if (!dev) return false;
+    const dtype = dev.device_type || "media_player";
+    if (dtype === "nintendo_switch") {
+      return Boolean(dev.is_target_active);
+    }
     const st = this.hass?.states?.[dev.target_entity];
     if (!st) return Boolean(dev.is_target_active);
-    if (dev.device_type === "network_switch") {
+    if (dtype === "pause_switch" || dtype === "network_switch") {
       return st.state === "off";
+    }
+    if (dtype === "power_switch") {
+      return st.state === "on";
     }
     return !["off", "standby", "unavailable", "unknown"].includes(st.state);
   }
@@ -804,8 +908,8 @@ class PassableScreenTimeCard extends LitElement {
   _getDeviceSubline(dev) {
     const timerMs = this._getTimerRemainingMs(dev);
     const countdown = this._formatRemainingCompact(dev);
-    const isSwitch = dev.device_type === "network_switch";
     const isActive = this._isTargetActive(dev);
+    const caps = this._getAdapterCaps(dev);
 
     if (timerMs > 0) {
       if (dev.timer_mode === "lock") return `Locked · ${countdown} left`;
@@ -830,11 +934,15 @@ class PassableScreenTimeCard extends LitElement {
       return "Locked manually";
     }
 
+    if (dev.device_type === "nintendo_switch" && dev.status_label) {
+      return dev.status_label;
+    }
+
     if (isActive) {
       if (dev.active_app && dev.active_app !== "None") {
         return `▶ ${dev.active_app}`;
       }
-      return isSwitch ? "Wi-Fi Active" : "Screen On";
+      return dev.status_label || caps.active_label || "Screen On";
     }
 
     if (dev.track_screen_time !== false) {
@@ -1044,11 +1152,29 @@ class PassableScreenTimeCard extends LitElement {
     });
   }
 
-  _toggleDevicePower(dev, ev = null) {
+  async _toggleDevicePower(dev, ev = null) {
     if (ev) ev.stopPropagation();
     if (!this.hass || !dev?.target_entity) return;
+    const caps = this._getAdapterCaps(dev);
+    if (caps.supports_power_toggle === false) return;
     this._fireHaptic("light");
-    const isSwitch = dev.device_type === "network_switch";
+    const devId = dev.device_id;
+    if (devId && typeof this.hass.callWS === "function") {
+      try {
+        await this.hass.callWS({
+          type: `${ENGINE_DOMAIN}/toggle_device_power`,
+          device_id: devId,
+        });
+        return;
+      } catch (_err) {
+        // Fall through to direct service call if WS handler unavailable
+      }
+    }
+    const isSwitch =
+      dev.device_type === "pause_switch" ||
+      dev.device_type === "power_switch" ||
+      dev.device_type === "network_switch" ||
+      dev.target_entity.startsWith("switch.");
     this.hass.callService(isSwitch ? "switch" : "media_player", "toggle", {
       entity_id: dev.target_entity,
     });
@@ -1132,7 +1258,8 @@ class PassableScreenTimeCard extends LitElement {
 
   _loadSchedDraft(deviceId, dev) {
     if (!dev) return;
-    const isSwitch = dev.device_type === "network_switch";
+    const isPauseSwitch =
+      dev.device_type === "pause_switch" || dev.device_type === "network_switch";
     const rules = Array.isArray(dev.schedules) && dev.schedules.length > 0
       ? dev.schedules.map((r, idx) => ({
           id: r.id || `sched_${idx + 1}`,
@@ -1163,8 +1290,8 @@ class PassableScreenTimeCard extends LitElement {
       deviceId,
       schedule_enabled: dev.schedule_enabled !== false,
       schedules: rules,
-      track_screen_time: dev.track_screen_time ?? !isSwitch,
-      daily_limit_enabled: dev.daily_limit_enabled ?? !isSwitch,
+      track_screen_time: dev.track_screen_time ?? !isPauseSwitch,
+      daily_limit_enabled: dev.daily_limit_enabled ?? !isPauseSwitch,
       daily_limit_mode: dev.daily_limit_mode || "uniform",
       daily_limit_minutes: Number(dev.daily_limit_minutes) || 120,
       daily_limit_weekday_minutes:
@@ -1284,13 +1411,21 @@ class PassableScreenTimeCard extends LitElement {
     }
     return this._runProtectedAction("settings", async () => {
       const cat = DEVICE_CATEGORY_OPTIONS.find((c) => c.id === this._addDevCategory);
+      const adapterIcon =
+        this._addDevType === "nintendo_switch"
+          ? "mdi:nintendo-switch"
+          : this._addDevType === "power_switch"
+            ? "mdi:power-plug"
+            : cat?.icon || null;
       try {
         await this.hass.callWS({
           type: `${ENGINE_DOMAIN}/add_device`,
           target_entity: this._addDevEntity,
           name: this._addDevName.trim() || null,
-          icon: cat?.icon || null,
+          icon: adapterIcon,
           device_category: this._addDevCategory,
+          device_type: this._addDevType || null,
+          adapter_config: this._addDevAdapterConfig || {},
           track_screen_time: this._addDevTrack,
           daily_limit_enabled: this._addDevTrack,
           screen_time_entity: this._addDevSensor || null,
@@ -1298,6 +1433,8 @@ class PassableScreenTimeCard extends LitElement {
         this._addDevEntity = "";
         this._addDevName = "";
         this._addDevSensor = "";
+        this._addDevType = "media_player";
+        this._addDevAdapterConfig = {};
         this._fireHaptic("success");
         this._showToast("Device added to Screen Time Engine");
       } catch (err) {
@@ -2792,14 +2929,18 @@ class PassableScreenTimeCard extends LitElement {
                                 Lock 30m
                               </button>
                             `}
-                        <button
-                          type="button"
-                          class="icon-mini-btn ${isActive ? "active" : ""}"
-                          @click=${(ev) => this._toggleDevicePower(dev, ev)}
-                          title="Toggle Power / Wi-Fi"
-                        >
-                          <ha-icon icon="mdi:power" style="--mdc-icon-size:14px;"></ha-icon>
-                        </button>
+                        ${this._getAdapterCaps(dev).supports_power_toggle !== false
+                          ? html`
+                              <button
+                                type="button"
+                                class="icon-mini-btn ${isActive ? "active" : ""}"
+                                @click=${(ev) => this._toggleDevicePower(dev, ev)}
+                                title="${this._getAdapterCaps(dev).power_toggle_label || "Toggle Power"}"
+                              >
+                                <ha-icon icon="mdi:power" style="--mdc-icon-size:14px;"></ha-icon>
+                              </button>
+                            `
+                          : ""}
                         <button
                           type="button"
                           class="device-lock-btn ${dev.locked ? "locked" : "unlocked"}"
@@ -2825,7 +2966,7 @@ class PassableScreenTimeCard extends LitElement {
     const tone = this._getDeviceTone(dev);
     const isActive = this._isTargetActive(dev);
     const timerMs = this._getTimerRemainingMs(dev);
-    const isSwitch = dev.device_type === "network_switch";
+    const caps = this._getAdapterCaps(dev);
 
     return html`
       <div class="screen-time-drawer">
@@ -2849,15 +2990,19 @@ class PassableScreenTimeCard extends LitElement {
             >
               ← All
             </button>
-            <button
-              type="button"
-              class="drawer-filter-btn ${isActive ? "active" : ""}"
-              @click=${(ev) => this._toggleDevicePower(dev, ev)}
-              title="${isSwitch ? "Toggle Wi-Fi Pause" : "Toggle Power"}"
-            >
-              <ha-icon icon="mdi:power" style="--mdc-icon-size:13px;"></ha-icon>
-              <span>${isSwitch ? (isActive ? "Wi-Fi On" : "Paused") : isActive ? "On" : "Off"}</span>
-            </button>
+            ${caps.supports_power_toggle !== false
+              ? html`
+                  <button
+                    type="button"
+                    class="drawer-filter-btn ${isActive ? "active" : ""}"
+                    @click=${(ev) => this._toggleDevicePower(dev, ev)}
+                    title="${caps.power_toggle_label || "Toggle Power"}"
+                  >
+                    <ha-icon icon="mdi:power" style="--mdc-icon-size:13px;"></ha-icon>
+                    <span>${isActive ? caps.active_label || "On" : caps.inactive_label || "Off"}</span>
+                  </button>
+                `
+              : ""}
             <button
               type="button"
               class="drawer-manage-btn"
@@ -3205,14 +3350,18 @@ class PassableScreenTimeCard extends LitElement {
                     </div>
 
                     <div class="room-card-controls">
-                      <button
-                        type="button"
-                        class="icon-mini-btn ${isActive ? "active" : ""}"
-                        @click=${(ev) => this._toggleDevicePower(dev, ev)}
-                        title="Toggle Power / Wi-Fi"
-                      >
-                        <ha-icon icon="mdi:power" style="--mdc-icon-size:15px;"></ha-icon>
-                      </button>
+                      ${this._getAdapterCaps(dev).supports_power_toggle !== false
+                        ? html`
+                            <button
+                              type="button"
+                              class="icon-mini-btn ${isActive ? "active" : ""}"
+                              @click=${(ev) => this._toggleDevicePower(dev, ev)}
+                              title="${this._getAdapterCaps(dev).power_toggle_label || "Toggle Power"}"
+                            >
+                              <ha-icon icon="mdi:power" style="--mdc-icon-size:15px;"></ha-icon>
+                            </button>
+                          `
+                        : ""}
                       <button
                         type="button"
                         class="room-pill-toggle ${dev.locked ? "amber" : "green"}"
@@ -4166,9 +4315,23 @@ class PassableScreenTimeCard extends LitElement {
                     );
                     if (found) {
                       this._addDevName = found.name;
-                      const isSw = eid.startsWith("switch.");
-                      this._addDevCategory = isSw ? "network" : "tv";
-                      this._addDevTrack = !isSw;
+                      const suggested =
+                        found.suggested_device_type ||
+                        (eid.startsWith("switch.") ? "pause_switch" : "media_player");
+                      this._addDevType = suggested;
+                      const typeInfo = this._getAdapterTypes().find(
+                        (t) => t.id === suggested
+                      );
+                      this._addDevCategory = typeInfo?.default_category || "tv";
+                      this._addDevTrack = typeInfo?.default_track_screen_time ?? true;
+                      this._addDevAdapterConfig = found.discovered_adapter_config
+                        ? {
+                            ...found.discovered_adapter_config,
+                            nintendo_unlock_mode: "sync_limit",
+                          }
+                        : suggested === "power_switch"
+                          ? { auto_restore_on_unlock: true }
+                          : {};
                     }
                   }}
                 >
@@ -4190,6 +4353,118 @@ class PassableScreenTimeCard extends LitElement {
                       `
                     )}
                 </select>
+
+                <div class="field-group">
+                  <label class="field-label">Control Type</label>
+                  <select
+                    class="field-input"
+                    .value=${this._addDevType}
+                    @change=${(e) => {
+                      const nextType = e.target.value;
+                      this._addDevType = nextType;
+                      const typeInfo = this._getAdapterTypes().find(
+                        (t) => t.id === nextType
+                      );
+                      if (typeInfo) {
+                        this._addDevCategory = typeInfo.default_category;
+                        this._addDevTrack = typeInfo.default_track_screen_time;
+                      }
+                      if (nextType === "power_switch") {
+                        this._addDevAdapterConfig = {
+                          ...this._addDevAdapterConfig,
+                          auto_restore_on_unlock:
+                            this._addDevAdapterConfig?.auto_restore_on_unlock ?? true,
+                        };
+                      } else if (nextType === "nintendo_switch") {
+                        this._addDevAdapterConfig = {
+                          nintendo_unlock_mode: "sync_limit",
+                          ...this._addDevAdapterConfig,
+                        };
+                      }
+                    }}
+                  >
+                    ${this._getAdapterTypes().map(
+                      (t) => html`<option value="${t.id}">${t.label}</option>`
+                    )}
+                  </select>
+                  <div class="drawer-dev-sub" style="margin-top:4px;">
+                    ${this._getAdapterTypes().find((t) => t.id === this._addDevType)?.description || ""}
+                  </div>
+                </div>
+
+                ${this._addDevType === "nintendo_switch"
+                  ? html`
+                      <div class="two-col-grid">
+                        <div class="field-group">
+                          <label class="field-label">Suspend Software Switch</label>
+                          <select
+                            class="field-input"
+                            .value=${this._addDevAdapterConfig?.suspend_switch_entity || ""}
+                            @change=${(e) =>
+                              (this._addDevAdapterConfig = {
+                                ...this._addDevAdapterConfig,
+                                suspend_switch_entity: e.target.value || null,
+                              })}
+                          >
+                            <option value="">Auto-detect</option>
+                            ${(candidates.switches || []).map(
+                              (s) => html`<option value="${s.entity_id}">${s.name}</option>`
+                            )}
+                          </select>
+                        </div>
+                        <div class="field-group">
+                          <label class="field-label">Max Screentime Number</label>
+                          <select
+                            class="field-input"
+                            .value=${this._addDevAdapterConfig?.max_screentime_entity || ""}
+                            @change=${(e) =>
+                              (this._addDevAdapterConfig = {
+                                ...this._addDevAdapterConfig,
+                                max_screentime_entity: e.target.value || null,
+                              })}
+                          >
+                            <option value="">Auto-detect</option>
+                            ${(candidates.numbers || []).map(
+                              (n) => html`<option value="${n.entity_id}">${n.name}</option>`
+                            )}
+                          </select>
+                        </div>
+                      </div>
+                      <div class="field-group">
+                        <label class="field-label">Unlock Limit Behavior</label>
+                        <select
+                          class="field-input"
+                          .value=${this._addDevAdapterConfig?.nintendo_unlock_mode || "sync_limit"}
+                          @change=${(e) =>
+                            (this._addDevAdapterConfig = {
+                              ...this._addDevAdapterConfig,
+                              nintendo_unlock_mode: e.target.value,
+                            })}
+                        >
+                          ${NINTENDO_UNLOCK_MODE_OPTIONS.map(
+                            (m) => html`<option value="${m.id}">${m.label}</option>`
+                          )}
+                        </select>
+                      </div>
+                    `
+                  : ""}
+
+                ${this._addDevType === "power_switch"
+                  ? html`
+                      <label class="inline-check-row">
+                        <input
+                          type="checkbox"
+                          .checked=${this._addDevAdapterConfig?.auto_restore_on_unlock !== false}
+                          @change=${(e) =>
+                            (this._addDevAdapterConfig = {
+                              ...this._addDevAdapterConfig,
+                              auto_restore_on_unlock: e.target.checked,
+                            })}
+                        />
+                        <span>Turn switch ON automatically when unlocked</span>
+                      </label>
+                    `
+                  : ""}
 
                 <div class="two-col-grid">
                   <div class="field-group">
@@ -4321,6 +4596,131 @@ class PassableScreenTimeCard extends LitElement {
                                   </select>
                                 </div>
                               </div>
+
+                              <div class="field-group">
+                                <label class="field-label">Control Type</label>
+                                <select
+                                  class="field-input"
+                                  .value=${dev.device_type === "network_switch"
+                                    ? "pause_switch"
+                                    : dev.device_type || "media_player"}
+                                  @change=${(e) =>
+                                    this._updateManagedDeviceMeta(did, {
+                                      device_type: e.target.value,
+                                    })}
+                                >
+                                  ${this._getAdapterTypes().map(
+                                    (t) => html`<option value="${t.id}">${t.label}</option>`
+                                  )}
+                                </select>
+                                <div class="drawer-dev-sub" style="margin-top:4px;">
+                                  ${this._getAdapterTypes().find(
+                                    (t) =>
+                                      t.id ===
+                                      (dev.device_type === "network_switch"
+                                        ? "pause_switch"
+                                        : dev.device_type)
+                                  )?.description || ""}
+                                </div>
+                              </div>
+
+                              ${dev.device_type === "nintendo_switch"
+                                ? html`
+                                    <div class="two-col-grid">
+                                      <div class="field-group">
+                                        <label class="field-label">Suspend Software Switch</label>
+                                        <select
+                                          class="field-input"
+                                          .value=${dev.adapter_config?.suspend_switch_entity || ""}
+                                          @change=${(e) =>
+                                            this._updateManagedDeviceMeta(did, {
+                                              adapter_config: {
+                                                suspend_switch_entity: e.target.value || null,
+                                              },
+                                            })}
+                                        >
+                                          <option value="">Auto-detect</option>
+                                          ${(candidates.switches || []).map(
+                                            (s) => html`<option value="${s.entity_id}">${s.name}</option>`
+                                          )}
+                                        </select>
+                                      </div>
+                                      <div class="field-group">
+                                        <label class="field-label">Max Screentime Number</label>
+                                        <select
+                                          class="field-input"
+                                          .value=${dev.adapter_config?.max_screentime_entity || ""}
+                                          @change=${(e) =>
+                                            this._updateManagedDeviceMeta(did, {
+                                              adapter_config: {
+                                                max_screentime_entity: e.target.value || null,
+                                              },
+                                            })}
+                                        >
+                                          <option value="">Auto-detect</option>
+                                          ${(candidates.numbers || []).map(
+                                            (n) => html`<option value="${n.entity_id}">${n.name}</option>`
+                                          )}
+                                        </select>
+                                      </div>
+                                    </div>
+                                    <div class="two-col-grid">
+                                      <div class="field-group">
+                                        <label class="field-label">Used Screen Time Sensor</label>
+                                        <select
+                                          class="field-input"
+                                          .value=${dev.adapter_config?.used_screentime_entity || ""}
+                                          @change=${(e) =>
+                                            this._updateManagedDeviceMeta(did, {
+                                              adapter_config: {
+                                                used_screentime_entity: e.target.value || null,
+                                              },
+                                            })}
+                                        >
+                                          <option value="">Auto-detect</option>
+                                          ${(candidates.screen_time_sensors || []).map(
+                                            (s) => html`<option value="${s.entity_id}">${s.name}</option>`
+                                          )}
+                                        </select>
+                                      </div>
+                                      <div class="field-group">
+                                        <label class="field-label">Unlock Limit Behavior</label>
+                                        <select
+                                          class="field-input"
+                                          .value=${dev.adapter_config?.nintendo_unlock_mode || "sync_limit"}
+                                          @change=${(e) =>
+                                            this._updateManagedDeviceMeta(did, {
+                                              adapter_config: {
+                                                nintendo_unlock_mode: e.target.value,
+                                              },
+                                            })}
+                                        >
+                                          ${NINTENDO_UNLOCK_MODE_OPTIONS.map(
+                                            (m) => html`<option value="${m.id}">${m.label}</option>`
+                                          )}
+                                        </select>
+                                      </div>
+                                    </div>
+                                  `
+                                : ""}
+
+                              ${dev.device_type === "power_switch"
+                                ? html`
+                                    <label class="inline-check-row">
+                                      <input
+                                        type="checkbox"
+                                        .checked=${dev.adapter_config?.auto_restore_on_unlock !== false}
+                                        @change=${(e) =>
+                                          this._updateManagedDeviceMeta(did, {
+                                            adapter_config: {
+                                              auto_restore_on_unlock: e.target.checked,
+                                            },
+                                          })}
+                                      />
+                                      <span>Turn switch ON automatically when unlocked</span>
+                                    </label>
+                                  `
+                                : ""}
 
                               <div class="field-group">
                                 <label class="field-label">Companion Screen Time Sensor</label>

@@ -10,7 +10,7 @@
           "import_helpers": "Import Existing Schedules from Legacy Helpers"
         },
         "data_description": {
-          "devices": "Select Smart TVs / Media Players (media_player) or network pause switches (switch, e.g. Eero Wi-Fi pause for tablets) to manage.",
+          "devices": "Select Smart TVs / Media Players (media_player), Wi-Fi pause or power switches (switch), or Nintendo Switch Parental Controls entities (number/switch) to manage.",
           "global_restrictions": "Select any input boolean or group entities (e.g. Dog Needs Out, Homework Time) that should immediately restrict all devices when active.",
           "import_helpers": "Automatically import existing TV & tablet schedules and toggles from legacy input_text and input_boolean helpers into .storage."
         }
@@ -34,7 +34,7 @@
           "import_helpers": "Re-import Schedules from Legacy Helpers"
         },
         "data_description": {
-          "devices": "Select Smart TVs / Media Players (media_player) or network pause switches (switch).",
+          "devices": "Select Smart TVs / Media Players (media_player), Wi-Fi pause or power switches (switch), or Nintendo Switch Parental Controls entities (number/switch).",
           "global_restrictions": "Entities that trigger an immediate lockout across all devices when ON.",
           "import_helpers": "Re-scan Home Assistant for legacy helpers and merge any new schedules into storage."
         }

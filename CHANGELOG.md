@@ -2,6 +2,26 @@
 
 All notable changes to **Passable Smart Screen Time Engine** will be documented in this file.
 
+## [2.9.0] - 2026-12-11
+
+### Added
+- **Modular Device Adapter Architecture (`adapters/`)**: Replaced binary `media_player` vs `network_switch` branching with four dedicated, capability-driven adapters:
+  - `media_player` — Smart TVs & streaming boxes (`media_player.turn_off` / optional `turn_on`, app tracking).
+  - `pause_switch` (backwards-compatible with `network_switch`) — Inverted Wi-Fi / router pause switches such as **eero Wi-Fi Pause** (`ON` = locked/paused, `OFF` = allowed).
+  - `power_switch` — Standard smart plugs, relays, and router "Internet Allow" switches (`OFF` = locked/disabled, `ON` = enabled, with configurable `auto_restore_on_unlock`).
+  - `nintendo_switch` — Full **Nintendo Switch Parental Controls** integration (`nintendo_parental_controls`).
+- **Real-Time Nintendo Switch Lockout & Native Telemetry**:
+  - Locking immediately turns `suspend_software` ON and sets `max_screentime_today` to `0` (snapshotting any prior positive limit).
+  - Unlocking syncs `max_screentime_today` to Passable's effective daily limit (or `-1` unlimited when disabled/overridden, with optional `unlimited` and `restore_previous` modes).
+  - Temporary unlock and wind-down timers (`"One More Show"`) set `max_screentime_today` to `used_minutes + timer_minutes` for an accurate on-console countdown and offline failsafe, and bonus time adjustments sync immediately.
+  - Auto-discovers sibling Nintendo entities (`suspend_software`, `max_screentime_today`, `used_screen_time`, `screen_time_remaining`) via Home Assistant's Entity Registry, monitors both control entities with cloud-friendly backoff (`3 × 15s`), and reads native `used_screen_time` directly.
+- **In-Place Automatic Migration**: Existing Nintendo Switch entries previously added as `network_switch` are migrated in-place to `nintendo_switch` (preserving `device_id`, HA entities, schedules, and `passable-smart-chores-engine` links).
+- **Capability-Driven Card UI & Control Type Picker**: Added a **Control Type** selector and adapter-specific configuration fields (Nintendo entity links, unlock mode, smart plug auto-restore) to Add/Manage Devices in `passable-screen-time-card.js`, routed power toggles through a new `toggle_device_power` WebSocket command, and hid power toggles for devices without remote power-on.
+- **Unit Tests**: Added `tests/test_adapters_and_engine.py` covering all 4 adapters, telemetry parsing, bonus sync, and in-place storage migration.
+
+### Fixed
+- **Generalized Duration Sensors & Companion Binary Sensor Polarity**: Numeric duration sensors (`min`, `h`, `s`) are now read directly as screen time across all device types, and recorder reconciliation no longer inverts active-high `binary_sensor` companion entities.
+
 ## [2.8.1] - 2026-12-07
 
 ### Fixed

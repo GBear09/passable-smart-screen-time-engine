@@ -12,11 +12,18 @@ from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import config_validation as cv
 import voluptuous as vol
 
+from .adapters import (
+    detect_device_type,
+    discover_nintendo_entities,
+    resolve_nintendo_device_name,
+)
 from .const import (
     CONF_DEVICES,
     CONF_GLOBAL_RESTRICTIONS,
+    DEVICE_TYPE_NINTENDO_SWITCH,
     DOMAIN,
     FRONTEND_URL_PATH,
+    NINTENDO_UNLOCK_MODE_SYNC_LIMIT,
     SIGNAL_DEVICE_ADDED,
     SIGNAL_ENGINE_UPDATED,
     TIMER_MODE_UNLOCK,
@@ -145,13 +152,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     for entity_id in selected_devices:
         dev_id = entity_id.split(".", 1)[-1]
         if dev_id not in storage.get_all_devices():
+            dev_type = detect_device_type(hass, entity_id)
+            adapter_cfg: dict[str, Any] = {}
+            if dev_type == DEVICE_TYPE_NINTENDO_SWITCH:
+                adapter_cfg = {
+                    k: v
+                    for k, v in discover_nintendo_entities(hass, entity_id).items()
+                    if v
+                }
+                adapter_cfg["nintendo_unlock_mode"] = NINTENDO_UNLOCK_MODE_SYNC_LIMIT
             state_obj = hass.states.get(entity_id)
-            name = (
+            nintendo_name = (
+                resolve_nintendo_device_name(hass, entity_id)
+                if dev_type == DEVICE_TYPE_NINTENDO_SWITCH
+                else None
+            )
+            name = nintendo_name or (
                 state_obj.attributes.get("friendly_name")
                 if state_obj
                 else dev_id.replace("_", " ").title()
             )
-            payload = get_default_device_data(dev_id, entity_id, name=name)
+            payload = get_default_device_data(
+                dev_id,
+                entity_id,
+                name=name,
+                device_type=dev_type,
+                adapter_config=adapter_cfg,
+            )
             await storage.async_update_device(dev_id, payload)
 
     if not initial_seeded:

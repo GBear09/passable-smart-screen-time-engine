@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "passable_smart_screen_time_engine"
-VERSION = "2.8.1"
+VERSION = "2.9.0"
 STORAGE_KEY = "passable_smart_screen_time_engine"
 STORAGE_VERSION = 1
 
@@ -47,7 +47,26 @@ DAYS_OF_WEEK_FULL = [
 ]
 
 DEVICE_TYPE_MEDIA_PLAYER = "media_player"
-DEVICE_TYPE_NETWORK_SWITCH = "network_switch"
+DEVICE_TYPE_PAUSE_SWITCH = "pause_switch"
+DEVICE_TYPE_POWER_SWITCH = "power_switch"
+DEVICE_TYPE_NINTENDO_SWITCH = "nintendo_switch"
+DEVICE_TYPE_NETWORK_SWITCH = "network_switch"  # Legacy alias for pause_switch
+VALID_DEVICE_TYPES = (
+    DEVICE_TYPE_MEDIA_PLAYER,
+    DEVICE_TYPE_PAUSE_SWITCH,
+    DEVICE_TYPE_POWER_SWITCH,
+    DEVICE_TYPE_NINTENDO_SWITCH,
+    DEVICE_TYPE_NETWORK_SWITCH,
+)
+
+NINTENDO_UNLOCK_MODE_SYNC_LIMIT = "sync_limit"
+NINTENDO_UNLOCK_MODE_UNLIMITED = "unlimited"
+NINTENDO_UNLOCK_MODE_RESTORE = "restore_previous"
+VALID_NINTENDO_UNLOCK_MODES = (
+    NINTENDO_UNLOCK_MODE_SYNC_LIMIT,
+    NINTENDO_UNLOCK_MODE_UNLIMITED,
+    NINTENDO_UNLOCK_MODE_RESTORE,
+)
 
 SIGNAL_DEVICE_UPDATED = "passable_screen_time_device_updated"
 SIGNAL_DEVICE_ADDED = "passable_screen_time_device_added"

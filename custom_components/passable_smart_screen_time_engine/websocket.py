@@ -13,17 +13,27 @@ from homeassistant.helpers.event import async_track_state_change_event
 import homeassistant.util.dt as dt_util
 import voluptuous as vol
 
+from .adapters import (
+    detect_device_type,
+    discover_nintendo_entities,
+    get_adapter_type_catalog,
+    is_nintendo_parental_entity,
+    normalize_device_type,
+    resolve_nintendo_device_name,
+)
 from .const import (
     DAYS_OF_WEEK,
     DEVICE_CATEGORIES,
-    DEVICE_TYPE_MEDIA_PLAYER,
+    DEVICE_TYPE_NINTENDO_SWITCH,
     DOMAIN,
+    NINTENDO_UNLOCK_MODE_SYNC_LIMIT,
     RECURRENCE_BIWEEKLY,
     SIGNAL_DEVICE_ADDED,
     SIGNAL_DEVICE_UPDATED,
     SIGNAL_ENGINE_UPDATED,
     SIGNAL_STORAGE_UPDATED,
     TIMER_MODE_UNLOCK,
+    VALID_DEVICE_TYPES,
     VALID_PRESENCE_FILTERS,
     VALID_TIMER_MODES,
     VERSION,
@@ -55,6 +65,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_extend_timer)
     websocket_api.async_register_command(hass, ws_cancel_timer)
     websocket_api.async_register_command(hass, ws_set_lockout)
+    websocket_api.async_register_command(hass, ws_toggle_device_power)
     websocket_api.async_register_command(hass, ws_adjust_bonus_time)
     websocket_api.async_register_command(hass, ws_save_global_restrictions)
     websocket_api.async_register_command(hass, ws_verify_pin)
@@ -100,16 +111,20 @@ def _build_candidates(
     hass: HomeAssistant, engine: PassableScreenTimeEngine
 ) -> dict[str, list[dict[str, Any]]]:
     """Discover unmanaged candidate devices, restriction entities, and screen time sensors."""
-    managed_targets = {
-        d.get("target_entity")
-        for d in engine.storage.get_all_devices().values()
-        if d.get("target_entity")
-    }
+    managed_targets: set[str] = set()
+    for d in engine.storage.get_all_devices().values():
+        adapter = engine.get_device_adapter(d)
+        for ent in adapter.get_watched_entities(d):
+            if ent:
+                managed_targets.add(ent)
 
     device_candidates: list[dict[str, Any]] = []
     restriction_candidates: list[dict[str, Any]] = []
     sensor_candidates: list[dict[str, Any]] = []
+    switch_candidates: list[dict[str, Any]] = []
+    number_candidates: list[dict[str, Any]] = []
     user_candidates: list[dict[str, Any]] = []
+    seen_nintendo_consoles: set[str] = set()
 
     for state_obj in hass.states.async_all():
         eid = state_obj.entity_id
@@ -117,12 +132,69 @@ def _build_candidates(
         fname = state_obj.attributes.get("friendly_name") or eid
         icon = state_obj.attributes.get("icon")
 
-        if domain in ("media_player", "switch") and eid not in managed_targets:
+        if domain == "switch" and not (
+            eid.startswith("switch.passable_")
+            or eid.endswith("_lockout")
+            or eid.endswith("_schedule_engine")
+        ):
+            switch_candidates.append(
+                {
+                    "entity_id": eid,
+                    "name": fname,
+                    "domain": domain,
+                    "icon": icon or "mdi:toggle-switch",
+                }
+            )
+        elif domain == "number":
+            number_candidates.append(
+                {
+                    "entity_id": eid,
+                    "name": fname,
+                    "domain": domain,
+                    "icon": icon or "mdi:numeric",
+                }
+            )
+
+        if domain in ("media_player", "switch", "number") and eid not in managed_targets:
             # Skip our own integration switches
-            if eid.startswith("switch.passable_") or eid.endswith("_lockout") or eid.endswith("_schedule_engine"):
+            if domain == "switch" and (
+                eid.startswith("switch.passable_")
+                or eid.endswith("_lockout")
+                or eid.endswith("_schedule_engine")
+            ):
                 continue
+
+            is_nintendo = is_nintendo_parental_entity(hass, eid)
+            if domain == "number" and not is_nintendo:
+                continue
+
+            if is_nintendo:
+                disc = discover_nintendo_entities(hass, eid)
+                canonical_key = disc.get("max_screentime_entity") or disc.get("suspend_switch_entity") or eid
+                # Skip if already managed via any sibling entity or already listed
+                if any(v in managed_targets for v in disc.values() if v):
+                    continue
+                if canonical_key in seen_nintendo_consoles:
+                    continue
+                seen_nintendo_consoles.add(canonical_key)
+                clean_name = resolve_nintendo_device_name(hass, eid) or fname
+                device_candidates.append(
+                    {
+                        "entity_id": canonical_key,
+                        "name": clean_name,
+                        "domain": canonical_key.split(".", 1)[0],
+                        "icon": "mdi:nintendo-switch",
+                        "is_recommended": True,
+                        "is_speaker": False,
+                        "suggested_device_type": DEVICE_TYPE_NINTENDO_SWITCH,
+                        "discovered_adapter_config": disc,
+                    }
+                )
+                continue
+
             is_speaker = _is_speaker_entity(eid, state_obj)
             is_tv = domain == "media_player" and state_obj.attributes.get("device_class") == "tv"
+            suggested_type = detect_device_type(hass, eid)
             is_recommended = not is_speaker and (
                 is_tv
                 or (domain == "switch" and any(k in eid for k in ("pause", "tablet", "ipad", "kids", "wifi", "internet", "screen", "tv", "xbox", "ps5", "switch")))
@@ -135,6 +207,7 @@ def _build_candidates(
                     "icon": icon or ("mdi:television" if domain == "media_player" else "mdi:toggle-switch"),
                     "is_recommended": is_recommended,
                     "is_speaker": is_speaker,
+                    "suggested_device_type": suggested_type,
                 }
             )
         elif domain in ("input_boolean", "group", "binary_sensor"):
@@ -190,12 +263,16 @@ def _build_candidates(
     )
     restriction_candidates.sort(key=lambda c: c["name"].lower())
     sensor_candidates.sort(key=lambda c: c["name"].lower())
+    switch_candidates.sort(key=lambda c: c["name"].lower())
+    number_candidates.sort(key=lambda c: c["name"].lower())
     user_candidates.sort(key=lambda c: c["name"].lower())
 
     return {
         "devices": device_candidates,
         "restrictions": restriction_candidates,
         "screen_time_sensors": sensor_candidates,
+        "switches": switch_candidates,
+        "numbers": number_candidates,
         "users": user_candidates,
     }
 
@@ -209,16 +286,20 @@ def build_engine_snapshot(
 
     for dev_id, raw_dev in engine.storage.get_all_devices().items():
         dev_copy = dict(raw_dev)
-        target = dev_copy.get("target_entity")
-        dev_type = dev_copy.get("device_type", DEVICE_TYPE_MEDIA_PLAYER)
-        target_state_obj = hass.states.get(target) if target else None
+        adapter = engine.get_device_adapter(dev_copy)
+        primary_ent = adapter.get_primary_entity(dev_copy)
+        target_state_obj = hass.states.get(primary_ent) if primary_ent else None
         active_rule = get_active_schedule_rule(dev_copy, now_local)
         next_event = compute_next_schedule_transition(dev_copy, now_local)
         eff_limit = compute_effective_daily_limit(dev_copy, now_local)
 
-        dev_copy["is_target_active"] = (
-            engine._is_target_active(target, dev_type) if target else False
-        )
+        dev_copy["device_type"] = adapter.device_type
+        dev_copy["adapter_config"] = dict(dev_copy.get("adapter_config") or {})
+        dev_copy["adapter_capabilities"] = adapter.get_capabilities(dev_copy)
+        dev_copy["is_target_active"] = adapter.is_device_in_use(hass, dev_copy)
+        dev_copy["is_bypassed"] = adapter.is_bypassed_while_locked(hass, dev_copy)
+        dev_copy["status_label"] = adapter.get_status_label(hass, dev_copy)
+        dev_copy["watched_entities"] = adapter.get_watched_entities(dev_copy)
         dev_copy["target_state"] = (
             target_state_obj.state if target_state_obj else "unavailable"
         )
@@ -249,6 +330,7 @@ def build_engine_snapshot(
 
     return {
         "version": VERSION,
+        "adapter_types": get_adapter_type_catalog(),
         "devices": devices_out,
         "global_restrictions": restrictions_out,
         "security": engine.storage.get_public_security_settings(),
@@ -330,10 +412,10 @@ def ws_subscribe(
             state_unsub = None
         watched: set[str] = {"switch.passable_master_device_lockout"}
         for dev in engine.storage.get_all_devices().values():
-            if dev.get("target_entity"):
-                watched.add(dev["target_entity"])
-            if dev.get("screen_time_entity"):
-                watched.add(dev["screen_time_entity"])
+            adapter = engine.get_device_adapter(dev)
+            for ent in adapter.get_watched_entities(dev):
+                if ent:
+                    watched.add(ent)
         for r in engine.storage.get_global_restrictions():
             if r.get("entity"):
                 watched.add(r["entity"])
@@ -386,6 +468,8 @@ def ws_subscribe(
         vol.Optional("name"): vol.Any(str, None),
         vol.Optional("icon"): vol.Any(str, None),
         vol.Optional("device_category"): vol.Any(vol.In(DEVICE_CATEGORIES), None),
+        vol.Optional("device_type"): vol.Any(vol.In(VALID_DEVICE_TYPES), None),
+        vol.Optional("adapter_config"): vol.Any(dict, None),
         vol.Optional("track_screen_time"): vol.Any(bool, None),
         vol.Optional("daily_limit_enabled"): vol.Any(bool, None),
         vol.Optional("daily_limit_minutes"): vol.Any(vol.Coerce(int), None),
@@ -410,11 +494,12 @@ async def ws_add_device(
     if not (
         target_entity.startswith("media_player.")
         or target_entity.startswith("switch.")
+        or target_entity.startswith("number.")
     ):
         connection.send_error(
             msg["id"],
             "invalid_format",
-            "Target entity must be a media_player or switch entity.",
+            "Target entity must be a media_player, switch, or Nintendo Switch number entity.",
         )
         return
 
@@ -423,6 +508,8 @@ async def ws_add_device(
         name=msg.get("name"),
         icon=msg.get("icon"),
         device_category=msg.get("device_category"),
+        device_type=msg.get("device_type"),
+        adapter_config=msg.get("adapter_config"),
         track_screen_time=msg.get("track_screen_time"),
         daily_limit_enabled=msg.get("daily_limit_enabled"),
         daily_limit_minutes=msg.get("daily_limit_minutes"),
@@ -438,6 +525,8 @@ async def ws_add_device(
         vol.Optional("name"): str,
         vol.Optional("icon"): vol.Any(str, None),
         vol.Optional("device_category"): vol.Any(vol.In(DEVICE_CATEGORIES), None),
+        vol.Optional("device_type"): vol.Any(vol.In(VALID_DEVICE_TYPES), None),
+        vol.Optional("adapter_config"): vol.Any(dict, None),
         vol.Optional("schedule_enabled"): bool,
         vol.Optional("schedules"): [dict],
         vol.Optional("schedule_days"): [str],
@@ -493,6 +582,27 @@ async def ws_save_device(
         if key in msg:
             updates[key] = msg[key]
 
+    if "device_type" in msg and msg["device_type"]:
+        updates["device_type"] = normalize_device_type(msg["device_type"])
+
+    if "adapter_config" in msg and isinstance(msg["adapter_config"], dict):
+        merged_cfg = dict(existing.get("adapter_config") or {})
+        merged_cfg.update(msg["adapter_config"])
+        updates["adapter_config"] = merged_cfg
+
+    effective_type = updates.get("device_type") or existing.get("device_type")
+    if effective_type == DEVICE_TYPE_NINTENDO_SWITCH and (
+        "device_type" in msg or "adapter_config" in msg
+    ):
+        merged_cfg = dict(updates.get("adapter_config") or existing.get("adapter_config") or {})
+        target = existing.get("target_entity")
+        if target:
+            for k, v in discover_nintendo_entities(hass, target).items():
+                if v and not merged_cfg.get(k):
+                    merged_cfg[k] = v
+        merged_cfg.setdefault("nintendo_unlock_mode", NINTENDO_UNLOCK_MODE_SYNC_LIMIT)
+        updates["adapter_config"] = merged_cfg
+
     if "schedules" in msg:
         normalized = [
             normalize_schedule_rule(r, idx)
@@ -545,9 +655,24 @@ async def ws_save_device(
         updates["apps_used_today"] = []
 
     await engine.storage.async_update_device(device_id, updates)
-    if "screen_time_entity" in msg:
+    if any(k in msg for k in ("screen_time_entity", "device_type", "adapter_config")):
         engine.async_rebuild_device_listeners()
+    if any(k in msg for k in ("screen_time_entity", "device_type", "adapter_config", "track_screen_time")):
+        await engine.async_reconcile_device_screen_time(device_id)
     await engine.async_evaluate_schedules()
+    if any(
+        k in msg
+        for k in (
+            "daily_limit_enabled",
+            "daily_limit_mode",
+            "daily_limit_minutes",
+            "daily_limit_weekday_minutes",
+            "daily_limit_weekend_minutes",
+            "adapter_config",
+            "device_type",
+        )
+    ):
+        await engine.async_sync_device_limits(device_id)
     async_dispatcher_send(hass, SIGNAL_DEVICE_UPDATED, device_id)
     async_dispatcher_send(hass, SIGNAL_ENGINE_UPDATED)
     async_dispatcher_send(hass, SIGNAL_STORAGE_UPDATED)
@@ -718,6 +843,30 @@ async def ws_set_lockout(
             rest_of_day=rest_of_day,
         )
     connection.send_result(msg["id"], {"success": True})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/toggle_device_power",
+        vol.Required("device_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_toggle_device_power(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Toggle device power/pause via its adapter if supported."""
+    engine = _get_engine(hass)
+    if not engine:
+        connection.send_error(
+            msg["id"], "not_found", "Passable Screen Time Engine is not loaded."
+        )
+        return
+
+    ok = await engine.async_toggle_device_power(msg["device_id"])
+    connection.send_result(msg["id"], {"success": ok})
 
 
 @websocket_api.websocket_command(

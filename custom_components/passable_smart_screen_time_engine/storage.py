@@ -12,6 +12,13 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
+from .adapters import (
+    discover_nintendo_entities,
+    get_adapter,
+    is_nintendo_parental_entity,
+    normalize_device_type,
+    resolve_nintendo_device_name,
+)
 from .const import (
     DAYS_OF_WEEK,
     DEFAULT_DAILY_LIMIT,
@@ -20,6 +27,9 @@ from .const import (
     DEVICE_CATEGORIES,
     DEVICE_TYPE_MEDIA_PLAYER,
     DEVICE_TYPE_NETWORK_SWITCH,
+    DEVICE_TYPE_NINTENDO_SWITCH,
+    DEVICE_TYPE_PAUSE_SWITCH,
+    NINTENDO_UNLOCK_MODE_SYNC_LIMIT,
     PRESENCE_FILTER_ALL,
     REASON_MANUAL,
     REASON_SCHEDULE,
@@ -124,16 +134,23 @@ def get_default_device_data(
     name: str | None = None,
     icon: str | None = None,
     device_category: str | None = None,
+    device_type: str | None = None,
+    adapter_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return default configuration for a managed device."""
     is_switch = target_entity.startswith("switch.")
+    resolved_type = normalize_device_type(
+        device_type
+        or (DEVICE_TYPE_PAUSE_SWITCH if is_switch else DEVICE_TYPE_MEDIA_PLAYER)
+    )
+    adapter = get_adapter(resolved_type)
     clean_name = name or target_entity.split(".", 1)[-1].replace("_", " ").title()
     category = (
         device_category
         if device_category in DEVICE_CATEGORIES
-        else ("network" if is_switch else "tv")
+        else adapter.default_category
     )
-    default_icon = icon or ("mdi:tablet-ipad" if is_switch else "mdi:television")
+    default_icon = icon or adapter.default_icon
     default_schedule = normalize_schedule_rule(
         {
             "id": "sched_default",
@@ -153,9 +170,8 @@ def get_default_device_data(
         "name": clean_name,
         "icon": default_icon,
         "device_category": category,
-        "device_type": (
-            DEVICE_TYPE_NETWORK_SWITCH if is_switch else DEVICE_TYPE_MEDIA_PLAYER
-        ),
+        "device_type": resolved_type,
+        "adapter_config": dict(adapter_config or {}),
         "locked": False,
         "locked_by_schedule": False,
         "locked_reason": None,
@@ -173,8 +189,8 @@ def get_default_device_data(
         "timer_mode": None,
         "timer_duration": DEFAULT_TIMER_DURATION,
         "timer_unit": "minutes",
-        "track_screen_time": not is_switch,
-        "daily_limit_enabled": not is_switch,
+        "track_screen_time": adapter.default_track_screen_time,
+        "daily_limit_enabled": adapter.default_daily_limit_enabled,
         "daily_limit_mode": "uniform",
         "daily_limit_minutes": DEFAULT_DAILY_LIMIT,
         "daily_limit_weekday_minutes": DEFAULT_DAILY_LIMIT,
@@ -294,14 +310,64 @@ class PassableScreenTimeStorage:
                 else:
                     seen_targets[target] = dev_id
 
-        # 3. Ensure v2 schema fields exist for all devices (non-destructive migration)
+        # 3. Ensure v2/v2.9 schema fields exist and migrate device adapters in-place
         for dev_id, dev in devices.items():
+            target = dev.get("target_entity", "")
+            if "adapter_config" not in dev or not isinstance(dev.get("adapter_config"), dict):
+                dev["adapter_config"] = {}
+                modified = True
+
+            # Normalize legacy network_switch -> pause_switch (keeping full alias compatibility)
+            if dev.get("device_type") == DEVICE_TYPE_NETWORK_SWITCH:
+                dev["device_type"] = DEVICE_TYPE_PAUSE_SWITCH
+                modified = True
+
+            # Auto-migrate existing Nintendo Switch Parental Controls entries in-place
+            if target and is_nintendo_parental_entity(self.hass, target):
+                was_nintendo = dev.get("device_type") == DEVICE_TYPE_NINTENDO_SWITCH
+                if not was_nintendo:
+                    _LOGGER.info(
+                        "Auto-migrating Nintendo Switch device '%s' (%s) to nintendo_switch adapter",
+                        dev_id,
+                        target,
+                    )
+                    dev["device_type"] = DEVICE_TYPE_NINTENDO_SWITCH
+                    if dev.get("device_category") in (None, "", "network", "tv"):
+                        dev["device_category"] = "gaming"
+                    if dev.get("icon") in (None, "", "mdi:tablet-ipad", "mdi:wifi-lock", "mdi:television"):
+                        dev["icon"] = "mdi:nintendo-switch"
+                    # Previously forced to False when treated as a network_switch
+                    dev["track_screen_time"] = True
+                    dev["daily_limit_enabled"] = True
+                    # Clean up auto-generated "... Suspend software" display name if registry has cleaner name
+                    cur_name = str(dev.get("name") or "")
+                    if cur_name.lower().endswith("suspend software"):
+                        clean_dev_name = resolve_nintendo_device_name(self.hass, target)
+                        if clean_dev_name:
+                            dev["name"] = clean_dev_name
+                    modified = True
+
+                discovered = discover_nintendo_entities(self.hass, target)
+                cfg = dev["adapter_config"]
+                for k, v in discovered.items():
+                    if v and not cfg.get(k):
+                        cfg[k] = v
+                        modified = True
+                if "nintendo_unlock_mode" not in cfg:
+                    cfg["nintendo_unlock_mode"] = NINTENDO_UNLOCK_MODE_SYNC_LIMIT
+                    modified = True
+
             is_sw = (
-                dev.get("device_type") == DEVICE_TYPE_NETWORK_SWITCH
-                or dev.get("target_entity", "").startswith("switch.")
+                dev.get("device_type") in (DEVICE_TYPE_PAUSE_SWITCH, DEVICE_TYPE_NETWORK_SWITCH)
+                or (not dev.get("device_type") and target.startswith("switch."))
             )
+            if not dev.get("device_type"):
+                dev["device_type"] = (
+                    DEVICE_TYPE_PAUSE_SWITCH if target.startswith("switch.") else DEVICE_TYPE_MEDIA_PLAYER
+                )
+                modified = True
             if "device_category" not in dev:
-                dev["device_category"] = "network" if is_sw else "tv"
+                dev["device_category"] = get_adapter(dev).default_category
                 modified = True
             if "icon" not in dev or not dev.get("icon"):
                 cat = dev.get("device_category", "tv")

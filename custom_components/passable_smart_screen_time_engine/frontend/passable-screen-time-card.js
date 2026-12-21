@@ -6,7 +6,7 @@
  * Version 2.0.0 - Passable Suite Summary Card + Inline Quick-Drawer + 4-Tab Command Center
  */
 
-const CARD_VERSION = "2.9.0";
+const CARD_VERSION = "2.9.1";
 const ENGINE_DOMAIN = "passable_smart_screen_time_engine";
 
 const LitElement = Object.getPrototypeOf(
@@ -3219,8 +3219,10 @@ class PassableScreenTimeCard extends LitElement {
                 type="button"
                 class="footer-command-link"
                 @click=${(ev) => this._openModal("controls", null, ev)}
+                title="Open Screen Time Command Center"
+                aria-label="Open Screen Time Command Center"
               >
-                Command Center →
+                Controls ›
               </button>
             `
           : ""}
@@ -6704,15 +6706,25 @@ class PassableScreenTimeCard extends LitElement {
         padding-top: 6px;
         border-top: 1px solid color-mix(in srgb, var(--m3-outline-variant) 60%, transparent);
         display: flex;
-        flex-wrap: wrap;
+        flex-wrap: nowrap;
         align-items: center;
         justify-content: space-between;
         gap: 6px;
+        min-width: 0;
       }
       .footer-chips {
         display: flex;
-        flex-wrap: wrap;
+        align-items: center;
+        flex-wrap: nowrap;
         gap: 5px;
+        min-width: 0;
+        flex: 1;
+        overflow-x: auto;
+        scrollbar-width: none;
+        -ms-overflow-style: none;
+      }
+      .footer-chips::-webkit-scrollbar {
+        display: none;
       }
       .footer-chip {
         display: inline-flex;
@@ -6727,6 +6739,8 @@ class PassableScreenTimeCard extends LitElement {
         font-family: inherit;
         font-size: 12px;
         font-weight: 600;
+        white-space: nowrap;
+        flex-shrink: 0;
         cursor: pointer;
         transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast);
       }
@@ -6748,6 +6762,13 @@ class PassableScreenTimeCard extends LitElement {
         background: color-mix(in srgb, var(--m3-danger) 15%, transparent);
         border-color: color-mix(in srgb, var(--m3-danger) 38%, transparent);
         color: var(--m3-danger);
+      }
+      .footer-command-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        flex-shrink: 0;
+        white-space: nowrap;
       }
       .footer-command-link,
       .inline-link-btn {

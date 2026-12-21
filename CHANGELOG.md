@@ -2,6 +2,11 @@
 
 All notable changes to **Passable Smart Screen Time Engine** will be documented in this file.
 
+## [2.9.1] - 2026-12-21
+
+### Changed
+- **Single-Line Card Footer Strip**: Updated `.engine-footer-strip` in `passable-screen-time-card.js` to stay on a single horizontal row with horizontally scrollable chips and a compact `Controls ›` link so the Command Center link no longer wraps onto a second line.
+
 ## [2.9.0] - 2026-12-11
 
 ### Added

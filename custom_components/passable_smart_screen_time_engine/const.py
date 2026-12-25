@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "passable_smart_screen_time_engine"
-VERSION = "2.9.1"
+VERSION = "2.9.2"
 STORAGE_KEY = "passable_smart_screen_time_engine"
 STORAGE_VERSION = 1
 

@@ -2,6 +2,11 @@
 
 All notable changes to **Passable Smart Screen Time Engine** will be documented in this file.
 
+## [2.9.2] - 2026-12-25
+
+### Fixed
+- **Command Center Popup Rounded Corners & Layout Parity**: Moved modal, PIN, and confirm dialogs outside `<ha-card>`, switched dialog radii to explicit `--m3-radius-dialog` (`28px` fallback) and individual corner properties on mobile bottom sheets so corners never collapse to square `0px` under theme overrides, added `role="dialog"` / `aria-modal="true"` attributes, enabled `overscroll-behavior: contain` / `touch-action: pan-y` / `will-change`, switched `.modal-scroll-area` to `flex: 1 1 auto; min-height: 0;`, and cleared active CSS animations during swipe-down drags.
+
 ## [2.9.1] - 2026-12-21
 
 ### Changed

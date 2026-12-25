@@ -6,7 +6,7 @@
  * Version 2.0.0 - Passable Suite Summary Card + Inline Quick-Drawer + 4-Tab Command Center
  */
 
-const CARD_VERSION = "2.9.1";
+const CARD_VERSION = "2.9.2";
 const ENGINE_DOMAIN = "passable_smart_screen_time_engine";
 
 const LitElement = Object.getPrototypeOf(
@@ -1782,6 +1782,7 @@ class PassableScreenTimeCard extends LitElement {
       }
       if (dy > 10) {
         this._touchDragging = true;
+        this._touchTarget.style.animation = "none";
         this._touchTarget.style.transition = "none";
       } else {
         return;
@@ -1820,13 +1821,17 @@ class PassableScreenTimeCard extends LitElement {
     target.style.transform = "";
     if (overlay) overlay.style.opacity = "";
     this._swipeResetTimer = setTimeout(() => {
-      if (target) target.style.transition = "";
+      if (target) {
+        target.style.transition = "";
+        target.style.animation = "";
+      }
     }, 240);
   }
 
   _handlePopupTouchCancel() {
     if (this._touchTarget) {
       this._touchTarget.style.transition = "";
+      this._touchTarget.style.animation = "";
       this._touchTarget.style.transform = "";
     }
     const overlay = this.shadowRoot?.querySelector(".popup-overlay");
@@ -5070,6 +5075,9 @@ class PassableScreenTimeCard extends LitElement {
       >
         <div
           class="popup-content"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Screen Time Command Center"
           @click=${(ev) => ev.stopPropagation()}
           @touchstart=${this._handlePopupTouchStart}
           @touchmove=${this._handlePopupTouchMove}
@@ -5154,7 +5162,13 @@ class PassableScreenTimeCard extends LitElement {
           if (ev.target === ev.currentTarget) this._closePinModal();
         }}
       >
-        <div class="popup-content pin-dialog" @click=${(ev) => ev.stopPropagation()}>
+        <div
+          class="popup-content pin-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Parent PIN Required"
+          @click=${(ev) => ev.stopPropagation()}
+        >
           <div class="popup-header">
             <div class="popup-header-left">
               <button
@@ -5378,10 +5392,10 @@ class PassableScreenTimeCard extends LitElement {
             `}
 
         ${this._toastMsg ? html`<div class="card-toast">${this._toastMsg}</div>` : ""}
-        ${this._renderModal(devices, restrictions, metrics)}
-        ${this._renderPinModal()}
-        ${this._renderConfirmDialog()}
       </ha-card>
+      ${this._renderModal(devices, restrictions, metrics)}
+      ${this._renderPinModal()}
+      ${this._renderConfirmDialog()}
     `;
   }
 
@@ -5426,6 +5440,7 @@ class PassableScreenTimeCard extends LitElement {
 
         /* Material 3 Expressive Shape Scale */
         --m3-radius-card: var(--ha-card-border-radius, var(--md-sys-shape-corner-extra-large, 28px));
+        --m3-radius-dialog: var(--md-sys-shape-corner-extra-large, 28px);
         --m3-radius-inner: clamp(16px, calc(var(--ha-card-border-radius, 28px) - 8px), 20px);
         --m3-radius-lg: var(--md-sys-shape-corner-large, 16px);
         --m3-radius-md: var(--md-sys-shape-corner-medium, 12px);
@@ -6841,6 +6856,7 @@ class PassableScreenTimeCard extends LitElement {
         overscroll-behavior: contain;
         z-index: 9999;
         animation: ha-popup-backdrop-fade-in var(--m3-effects-default) forwards;
+        will-change: opacity;
       }
       .popup-overlay.pin-overlay {
         z-index: 10001;
@@ -6857,11 +6873,13 @@ class PassableScreenTimeCard extends LitElement {
       .popup-content {
         background-color: var(--ha-dialog-surface-background, var(--m3-surface-high));
         padding: 16px 18px 20px;
-        border-radius: var(--ha-dialog-border-radius, var(--m3-radius-card));
+        border-radius: var(--m3-radius-dialog);
         width: 100%;
         max-width: 540px;
         max-height: 90vh;
         overflow: hidden;
+        overscroll-behavior: contain;
+        touch-action: pan-y;
         color: var(--m3-on-surface);
         display: flex;
         flex-direction: column;
@@ -6870,6 +6888,7 @@ class PassableScreenTimeCard extends LitElement {
         border: none;
         box-sizing: border-box;
         animation: ha-popup-dialog-in var(--m3-spatial-default) forwards;
+        will-change: transform, opacity;
       }
       .popup-content.pin-dialog {
         max-width: 360px;
@@ -6962,8 +6981,14 @@ class PassableScreenTimeCard extends LitElement {
           padding: 0;
         }
         .popup-content {
+          width: 100%;
           max-width: 100%;
-          border-radius: var(--ha-dialog-border-radius, 28px) var(--ha-dialog-border-radius, 28px) 0 0;
+          max-height: 92vh;
+          max-height: 92dvh;
+          border-top-left-radius: var(--m3-radius-dialog);
+          border-top-right-radius: var(--m3-radius-dialog);
+          border-bottom-left-radius: 0;
+          border-bottom-right-radius: 0;
           padding-bottom: max(24px, env(safe-area-inset-bottom, 24px));
           animation: ha-popup-sheet-in var(--m3-spatial-default) forwards;
         }
@@ -7122,7 +7147,8 @@ class PassableScreenTimeCard extends LitElement {
         overflow-y: auto;
         overscroll-behavior: contain;
         -webkit-overflow-scrolling: touch;
-        max-height: 60vh;
+        flex: 1 1 auto;
+        min-height: 0;
         padding-right: 2px;
       }
       .modal-tab-body {
